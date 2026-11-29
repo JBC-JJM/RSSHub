@@ -6,6 +6,8 @@ import cache from '@/utils/cache';
 import ofetch from '@/utils/ofetch';
 import { parseDate } from '@/utils/parse-date';
 
+import { classifyChiphellTitle } from './utils';
+
 const feedUrl = 'https://www.chiphell.com/forum.php?mod=rss&auth=0';
 const siteUrl = 'https://www.chiphell.com';
 
@@ -82,11 +84,17 @@ async function handler(ctx: Context) {
             })
     );
 
+    // Drop help requests, merchandise trading threads and the batch-posted template before
+    // they reach the reader; the upstream feed carries no way to filter server-side.
+    const filtered = items.filter((item) => !classifyChiphellTitle(item.title ?? '').skip);
+
     return {
         title: channel.children('title').text() || 'Chiphell 最新主题',
         link: siteUrl,
         description: channel.children('description').text(),
-        item: items,
+        item: filtered,
+        // Every thread can be filtered out on a quiet day; an empty feed is the honest result.
+        allowEmpty: true,
     };
 }
 
