@@ -80,6 +80,44 @@ const strongKeywords = [
     // inside ordinary sentences — see the note on `strongKeywords` matching below.
     '没了',
     '无了',
+    // Longer "already over" phrasings. These are safe on their own: they only appear in
+    // spent-giveaway titles, never in ordinary sentences ("任务已完成" is not matched).
+    '已停止',
+    '已抢光',
+    '已领光',
+    '已售罄',
+    '已取消',
+    '已撤回',
+    '已作废',
+    '已停用',
+    '已终止',
+    '已蹬完',
+    '已换完',
+    '没有了',
+    '抢光了',
+    '领完了',
+    '售罄',
+    // Bracketed status markers. Members edit the title after a giveaway is over and append
+    // one of these, so the shape (bracket + short status) is a stronger signal than the
+    // words alone. Both full-width and half-width brackets are collected.
+    '（无）',
+    '(无)',
+    '【无】',
+    '（已送）',
+    '(已送)',
+    '（已出）',
+    '(已出)',
+    '（已收）',
+    '（已领）',
+    '（结束）',
+    '（已结束）',
+    '（已截止）',
+    '（已失效）',
+    '（已过期）',
+    '（已拉闸）',
+    '（已开奖）',
+    '（已完）',
+    '（已无）',
     // Giveaway / farming verbs and nouns that only appear in credit-farming posts.
     'team',
     '蹬',
@@ -87,6 +125,16 @@ const strongKeywords = [
     '送点',
     '速蹬',
     '注册送',
+    // Relay-site and AI-tool naming. `公益` alone is listed because this category writes
+    // "雪花公益" / "公益生图" (the word after the brand), which `公益站` never matched.
+    '公益',
+    'zcode',
+    'z-code',
+    '哈基米',
+    '哈吉米',
+    'muse',
+    '机场',
+    '钜惠',
 ];
 
 /**
@@ -149,10 +197,11 @@ export function classifyWelfareTitle(rawTitle: string): WelfareVerdict {
         return { skip: true, reason: 'brand' };
     }
 
-    // A lottery only counts as AI noise when the title also talks about models/relay,
-    // otherwise bank and carrier campaigns ("中国银行 2233 卡抽奖活动") would be dropped.
-    if (giveawayPattern.test(title) && aiContextPattern.test(title)) {
-        return { skip: true, reason: 'giveaway+ai' };
+    // Giveaways in this category are overwhelmingly AI account/credit handouts, so the
+    // lottery phrasing is decisive on its own. Bank and carrier campaigns are still caught
+    // by name in `strongKeywords`-adjacent rules and rarely use the "抽 N 个" shape.
+    if (giveawayPattern.test(title)) {
+        return { skip: true, reason: 'giveaway' };
     }
 
     // "Plus" is a coin flip between an AI plan and a shopping membership, so it needs
