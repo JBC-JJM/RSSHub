@@ -12,6 +12,12 @@ export const baseUrl = 'https://coserslove.com';
 // `/album/<id>`, `/video/<id>`) is challenged and unreachable over plain HTTP.
 const BYPASS_PATH = '/sw.js';
 
+// A separate Linux host renders those challenged pages with a real Chromium, because Vercel
+// has no browser binary. Pulled from the deployment of
+// https://github.com/JBC-JJM/coserslove-render — update both values if it moves.
+const RENDER_SERVICE = 'https://3000-agrdo3niil5z6els4cr2psspcq.instabox.tech';
+const RENDER_KEY = 'csr_0d779862addacd058b82c80abd5e508a05522555cf1a3682';
+
 export const PAGE_SIZE = 24;
 
 export type AlbumSummary = {
@@ -30,6 +36,19 @@ export type AlbumSummary = {
 const IMAGE_PROXY = 'https://images.weserv.nl/';
 
 export const toReadableImage = (url: string): string => (url ? `${IMAGE_PROXY}?url=${encodeURIComponent(url)}&output=jpg&w=800` : '');
+
+/**
+ * Fetch a Cloudflare-protected page through the render service. The service only accepts
+ * coserslove.com targets, so the caller cannot turn it into a general-purpose proxy.
+ */
+export const renderViaService = async (url: string): Promise<string> => {
+    const endpoint = `${RENDER_SERVICE}/render?url=${encodeURIComponent(url)}&key=${encodeURIComponent(RENDER_KEY)}`;
+    return await ofetch<string>(endpoint, {
+        responseType: 'text',
+        // A render takes a few seconds; the service holds a warm Chromium.
+        timeout: 90000,
+    });
+};
 
 /**
  * Fetch the album listing for one page through the Cloudflare-bypassing static path.
@@ -115,6 +134,37 @@ export const parseVideoDetail = (html: string): VideoDetail => {
 export const parsePhotoCount = (html: string): number | undefined => {
     const m = html.match(/(\d+)\s*张图片/);
     return m ? Number(m[1]) : undefined;
+};
+
+/**
+ * Photo URLs from an album detail page, in page order. The site paginates a large album as
+ * `/album/<id>/2`, `/album/<id>/3`… and the caller walks those pages.
+ *
+ * Only images whose alt starts with the album's own caption (`… Cosplay照片 N`) are kept:
+ * every page also renders a related-albums strip whose thumbnails point at *other* albums.
+ * Deduplicated because the cover appears again at the top of each page.
+ */
+export const parseAlbumPhotos = (html: string, albumId: string): string[] => {
+    const $ = load(html);
+    const seen = new Set<string>();
+    const out: string[] = [];
+
+    $('img').each((_, element) => {
+        const alt = $(element).attr('alt') ?? '';
+        const src = $(element).attr('src') ?? '';
+        // The gallery images carry "… Cosplay照片 <n>"; related albums do not.
+        if (!/Cosplay照片/.test(alt)) {
+            return;
+        }
+        const m = src.match(new RegExp(`/pic/${albumId}/([0-9a-f-]{36})/(?:md|lg|xl)\\.avif`));
+        if (!m || seen.has(m[1])) {
+            return;
+        }
+        seen.add(m[1]);
+        out.push(`https://img.coserslove.com/pic/${albumId}/${m[1]}/lg.avif`);
+    });
+
+    return out;
 };
 
 export const toDataItem = (album: AlbumSummary, pubDate?: Date): DataItem => {
