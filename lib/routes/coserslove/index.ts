@@ -117,7 +117,7 @@ async function handler(ctx: Context): Promise<Data> {
     }
 
     return {
-        title: 'Cosers爱 - 图集（含全部图片）',
+        title: 'Cosers爱 - 图集（含图片）',
         link: baseUrl,
         description: 'Cosers爱 - 精选 Cosplay 图库',
         language: 'zh-CN',
