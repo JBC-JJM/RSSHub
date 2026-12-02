@@ -4,7 +4,7 @@ import type { Context } from 'hono';
 import type { Data, DataItem, Route } from '@/types';
 import { getPlaywrightPage } from '@/utils/playwright';
 
-import { baseUrl, parseVideoDetail, parseVideoList } from './utils';
+import { baseUrl, parseVideoDetail, parseVideoList, toReadableImage } from './utils';
 
 // Unlike the album feed, video pages cannot be reached over plain HTTP: the Cloudflare
 // challenge only whitelists static asset paths, and `/albums/with-video` plus every
@@ -71,11 +71,12 @@ async function handler(ctx: Context): Promise<Data> {
         const html = await fetchWithBrowser(video.link);
         const detail = parseVideoDetail(html);
         const m3u8 = detail.m3u8;
+        const posterUrl = detail.poster ? toReadableImage(detail.poster) : '';
 
         // HLS plays inline in Safari and readers that ship an HLS player; elsewhere the
         // poster plus the direct link still identify the clip.
-        const videoTag = m3u8 ? `<video controls poster="${detail.poster ?? ''}" style="max-width:100%" src="${m3u8}"></video>` : '';
-        const poster = detail.poster ? `<p><img src="${detail.poster}"></p>` : '';
+        const videoTag = m3u8 ? `<video controls poster="${posterUrl}" style="max-width:100%" src="${m3u8}"></video>` : '';
+        const poster = posterUrl ? `<p><img src="${posterUrl}"></p>` : '';
         const links = m3u8
             ? `<p><a href="${m3u8}">视频直链 (HLS)</a> · <a href="${video.link}">查看原页面</a></p>`
             : `<p><a href="${video.link}">查看原页面</a></p>`;
@@ -84,11 +85,11 @@ async function handler(ctx: Context): Promise<Data> {
             title: detail.title || video.id,
             link: video.link,
             description: `${videoTag}${poster}${links}`,
-            image: detail.poster,
-            media: detail.poster
+            image: posterUrl || undefined,
+            media: posterUrl
                 ? {
-                      content: { url: detail.poster, type: 'image/avif', medium: 'image' },
-                      thumbnail: { url: detail.poster },
+                      content: { url: posterUrl, type: 'image/jpeg', medium: 'image' },
+                      thumbnail: { url: posterUrl },
                   }
                 : undefined,
         });

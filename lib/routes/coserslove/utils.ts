@@ -23,6 +23,15 @@ export type AlbumSummary = {
 };
 
 /**
+ * The site serves covers only as AVIF (`md.avif` / `lg.avif` / `xl.avif`; `.jpg` and
+ * `.webp` 404). Most feed readers cannot decode AVIF and render a broken/blank image,
+ * so covers are passed through a transcode proxy that returns JPEG.
+ */
+const IMAGE_PROXY = 'https://images.weserv.nl/';
+
+export const toReadableImage = (url: string): string => (url ? `${IMAGE_PROXY}?url=${encodeURIComponent(url)}&output=jpg&w=800` : '');
+
+/**
  * Fetch the album listing for one page through the Cloudflare-bypassing static path.
  * Page 1 needs no query; later pages append `?page=N`.
  */
@@ -108,18 +117,22 @@ export const parsePhotoCount = (html: string): number | undefined => {
     return m ? Number(m[1]) : undefined;
 };
 
-export const toDataItem = (album: AlbumSummary, pubDate?: Date): DataItem => ({
-    title: album.coser ? `${album.title} (@${album.coser})` : album.title,
-    link: album.link,
-    description: album.cover ? `<img src="${album.cover}">` : album.title,
-    image: album.cover || undefined,
-    enclosure_url: album.cover || undefined,
-    enclosure_type: album.cover ? 'image/avif' : undefined,
-    media: album.cover
-        ? {
-              content: { url: album.cover, type: 'image/avif', medium: 'image' },
-              thumbnail: { url: album.cover },
-          }
-        : undefined,
-    pubDate,
-});
+export const toDataItem = (album: AlbumSummary, pubDate?: Date): DataItem => {
+    // Points at the JPEG-transcoded cover so readers that cannot decode AVIF still show it.
+    const cover = toReadableImage(album.cover);
+    return {
+        title: album.coser ? `${album.title} (@${album.coser})` : album.title,
+        link: album.link,
+        description: cover ? `<img src="${cover}">` : album.title,
+        image: cover || undefined,
+        enclosure_url: cover || undefined,
+        enclosure_type: cover ? 'image/jpeg' : undefined,
+        media: cover
+            ? {
+                  content: { url: cover, type: 'image/jpeg', medium: 'image' },
+                  thumbnail: { url: cover },
+              }
+            : undefined,
+        pubDate,
+    };
+};
