@@ -1,12 +1,9 @@
 import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
-import { baseUrl, fetchAlbumPage, PAGE_SIZE, parseAlbumList, parsePhotoCount, parseAlbumPhotos, renderViaService, toDataItem, toReadableImage } from './utils';
+import { baseUrl, collectAlbumPhotos, fetchAlbumPage, PAGE_SIZE, parseAlbumList, toDataItem, toReadableImage } from './utils';
 
 const MAX_ITEMS = 50;
-// An album's photos are paginated 15 at a time (`/album/<id>/2`, `/3`…). Cap the walk so a
-// 148-photo album cannot spin forever.
-const MAX_PHOTO_PAGES = 10;
 
 export const route: Route = {
     path: '/album',
@@ -24,7 +21,7 @@ export const route: Route = {
         nsfw: true,
     },
     parameters: {
-        detail: '设为 1 时进入每个图集抓取全部图片（较慢，每套需渲染多页）；默认只输出封面',
+        detail: '设为 1 时进入每个图集抓取图片（较慢，每套最多 10 页渲染，结果缓存一天）；默认只输出封面',
     },
     radar: [
         {
@@ -35,7 +32,9 @@ export const route: Route = {
     handler,
     description: `抓取 coserslove.com 的图集列表，每次刷新取前 50 条（每页 24 套，自动翻页）。
 
-列表本身通过 Astro 的兜底渲染从 \`/sw.js\` 取回；加 \`?detail=1\` 时再逐套进入详情页，抓取**全部图片**（受 Cloudflare 保护，经自建渲染服务）。`,
+列表本身通过 Astro 的兜底渲染从 \`/sw.js\` 取回；加 \`?detail=1\` 时再逐套进入详情页抓取图片（受 Cloudflare 保护，经自建渲染服务），结果按图集缓存一天。
+
+**关于图片数量**：站点把一套图集分页为 \`/album/<id>/2\`、\`/3\`…，每页展示 7 张，其余图片需要点击「继续阅读」并通过 Cloudflare Turnstile 验证后才会由 \`/api/reading/continue\` 返回。该接口被 \`robots.txt\` 明确禁止抓取，因此本路由只抓取公开可见的部分：每页 7 张、最多 10 页，即单套图集最多 70 张。完整图片请到原页面查看。`,
 };
 
 async function handler(ctx: Context): Promise<Data> {
@@ -77,37 +76,17 @@ async function handler(ctx: Context): Promise<Data> {
         };
     }
 
-    // detail mode: walk each album's photo pages. This is the expensive path, so the pool is
-    // small and pages stop as soon as one returns no new photos.
-    const items: DataItem[] = [];
+    // detail mode: each album needs up to 10 renders, so keep the pool small and rely on the
+    // per-album cache to make refreshes cheap.
     const CONCURRENCY = 3;
+    const items: DataItem[] = [];
     for (let i = 0; i < selected.length; i += CONCURRENCY) {
         const batch = selected.slice(i, i + CONCURRENCY);
         const resolved = await Promise.all(
             batch.map(async (album) => {
-                const photos: string[] = [];
-                const photoSeen = new Set<string>();
-                let total: number | undefined;
+                let photos: string[] = [];
                 try {
-                    for (let page = 1; page <= MAX_PHOTO_PAGES; page++) {
-                        const url = page === 1 ? album.link : `${album.link}/${page}`;
-                        const html = await renderViaService(url);
-                        if (page === 1) {
-                            total = parsePhotoCount(html);
-                        }
-                        const found = parseAlbumPhotos(html, album.id);
-                        let added = 0;
-                        for (const photo of found) {
-                            if (!photoSeen.has(photo)) {
-                                photoSeen.add(photo);
-                                photos.push(photo);
-                                added++;
-                            }
-                        }
-                        if (added === 0 || (total !== undefined && photos.length >= total)) {
-                            break;
-                        }
-                    }
+                    photos = await collectAlbumPhotos(album);
                 } catch {
                     // Fall back to the cover only.
                 }
@@ -116,11 +95,11 @@ async function handler(ctx: Context): Promise<Data> {
         );
 
         for (const { album, photos } of resolved) {
-            const cover = toReadableImage(album.cover);
             if (photos.length === 0) {
                 items.push(toDataItem(album));
                 continue;
             }
+            const cover = toReadableImage(album.cover);
             const gallery = photos.map((photo) => `<img src="${toReadableImage(photo)}">`).join('');
             items.push({
                 title: album.coser ? `${album.title} (@${album.coser})` : album.title,

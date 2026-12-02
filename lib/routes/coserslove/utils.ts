@@ -1,9 +1,19 @@
 import { load } from 'cheerio';
 
 import type { DataItem } from '@/types';
+import cache from '@/utils/cache';
 import ofetch from '@/utils/ofetch';
 
 export const baseUrl = 'https://coserslove.com';
+
+/**
+ * An album page shows only 7 photos and hides the rest behind a "继续阅读" button, which
+ * calls `POST /api/reading/continue` with a Cloudflare Turnstile token. The site's
+ * `robots.txt` disallows `/api/`, so that endpoint is deliberately off-limits; walking the
+ * public `/album/<id>/<n>` pages instead yields 7 photos per page and stops at page 10.
+ */
+export const PHOTOS_PER_PAGE = 7;
+export const MAX_PHOTO_PAGES = 10;
 
 // The site sits behind a Cloudflare challenge that only lets static-asset paths through
 // (`/sw.js`, `/favicon.png`, `/ads.js`, `/robots.txt`). Because the site is Astro SSG/SSR,
@@ -166,6 +176,60 @@ export const parseAlbumPhotos = (html: string, albumId: string): string[] => {
 
     return out;
 };
+
+/** Serialise render calls: the service holds one Chromium, so parallel requests queue anyway. */
+let renderChain: Promise<unknown> = Promise.resolve();
+const renderQueue = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = renderChain.then(task, task);
+    // Keep the chain alive even when a task rejects.
+    renderChain = run.catch(() => undefined);
+    return run;
+};
+
+/**
+ * All photo URLs for one album, walking `/album/<id>/<n>` until a page adds nothing new or
+ * the page cap is hit. Cached per album because the walk costs up to 10 renders (~40s) and
+ * an album's photos never change once published.
+ */
+export const collectAlbumPhotos = (album: AlbumSummary): Promise<string[]> =>
+    cache.tryGet(
+        `coserslove:album:${album.id}`,
+        async () => {
+            const photos: string[] = [];
+            const seen = new Set<string>();
+            let total: number | undefined;
+
+            for (let page = 1; page <= MAX_PHOTO_PAGES; page++) {
+                const url = page === 1 ? album.link : `${album.link}/${page}`;
+                let html: string;
+                try {
+                    html = await renderQueue(() => renderViaService(url));
+                } catch {
+                    // A single failed page should not discard the photos already found.
+                    break;
+                }
+                if (page === 1) {
+                    total = parsePhotoCount(html);
+                }
+                let added = 0;
+                for (const photo of parseAlbumPhotos(html, album.id)) {
+                    if (!seen.has(photo)) {
+                        seen.add(photo);
+                        photos.push(photo);
+                        added++;
+                    }
+                }
+                // No new photos means the pagination ran out; reaching `total` is the other stop.
+                if (added === 0 || (total !== undefined && photos.length >= total)) {
+                    break;
+                }
+            }
+
+            return photos;
+        },
+        // Photos of a published album are stable, so cache for a day.
+        60 * 60 * 24
+    );
 
 export const toDataItem = (album: AlbumSummary, pubDate?: Date): DataItem => {
     // Points at the JPEG-transcoded cover so readers that cannot decode AVIF still show it.
