@@ -1,8 +1,15 @@
+import { load } from 'cheerio';
 import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
-import { baseUrl, fetchPage, parseVideoDetail, parseVideoList } from './utils';
+import { getPlaywrightPage } from '@/utils/playwright';
 
+import { baseUrl, parseVideoDetail, parseVideoList } from './utils';
+
+// Unlike the album feed, video pages cannot be reached over plain HTTP: the Cloudflare
+// challenge only whitelists static asset paths, and `/albums/with-video` plus every
+// `/video/<id>` page require a real browser. This route therefore only works where a
+// Playwright/Patchright browser is installed (self-hosted or Docker), not on Vercel.
 const MAX_ITEMS = 50;
 
 export const route: Route = {
@@ -29,42 +36,55 @@ export const route: Route = {
     handler,
     description: `抓取 coserslove.com 中「含视频的图集」，每次刷新取前 50 条。
 
-每条进入视频详情页，取出 HLS 播放列表（\`master.m3u8\`）与封面，并以 \`<video>\` 内嵌到正文；
-HLS 在多数阅读器里不能直接播放，因此同时给出 m3u8 直链和详情页链接。`,
+**需要在装有浏览器的环境运行**（自建或 Docker）；Vercel 无 Chromium 可用。视频为 HLS 流，正文内嵌 \`<video>\` 播放器并附 m3u8 直链。`,
+};
+
+const fetchWithBrowser = async (url: string): Promise<string> => {
+    const { page, destroy } = await getPlaywrightPage(url, {
+        noGoto: true,
+        closeTimeout: 0,
+        onBeforeLoad: async (_page, context) => {
+            await context!.route('**/*', (route) => {
+                const type = route.request().resourceType();
+                return type === 'document' || type === 'script' || type === 'xhr' || type === 'fetch' ? route.continue() : route.abort();
+            });
+        },
+    });
+    try {
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        await page.waitForFunction(() => !document.title.includes('Just a moment'), { timeout: 30000 }).catch(() => {});
+        return await page.content();
+    } finally {
+        await destroy();
+    }
 };
 
 async function handler(ctx: Context): Promise<Data> {
     const requested = Number(ctx.req.query('limit') ?? MAX_ITEMS) || MAX_ITEMS;
     const limit = Math.min(requested, MAX_ITEMS);
 
-    const listHtml = await fetchPage(`${baseUrl}/albums/with-video`);
+    const listHtml = await fetchWithBrowser(`${baseUrl}/albums/with-video`);
     const videos = parseVideoList(listHtml).slice(0, limit);
 
-    // Each detail page is a separate browser load; keep concurrency modest so Cloudflare
-    // does not treat the burst as abuse.
     const items: DataItem[] = [];
     for (const video of videos) {
-        const html = await fetchPage(video.link);
+        const html = await fetchWithBrowser(video.link);
         const detail = parseVideoDetail(html);
         const m3u8 = detail.m3u8;
 
-        // `<video>` with an HLS source plays in Safari and the feed reader's built-in
-        // player where supported; `poster` carries the cover for readers that cannot play it.
-        const videoTag = m3u8
-            ? `<video controls poster="${detail.poster ?? ''}" style="max-width:100%" src="${m3u8}"></video>`
-            : '';
-        const fallback = m3u8
+        // HLS plays inline in Safari and readers that ship an HLS player; elsewhere the
+        // poster plus the direct link still identify the clip.
+        const videoTag = m3u8 ? `<video controls poster="${detail.poster ?? ''}" style="max-width:100%" src="${m3u8}"></video>` : '';
+        const poster = detail.poster ? `<p><img src="${detail.poster}"></p>` : '';
+        const links = m3u8
             ? `<p><a href="${m3u8}">视频直链 (HLS)</a> · <a href="${video.link}">查看原页面</a></p>`
             : `<p><a href="${video.link}">查看原页面</a></p>`;
-        const poster = detail.poster ? `<p><img src="${detail.poster}"></p>` : '';
 
         items.push({
             title: detail.title || video.id,
             link: video.link,
-            description: `${videoTag}${poster}${fallback}`,
+            description: `${videoTag}${poster}${links}`,
             image: detail.poster,
-            // HLS playlists are not a downloadable video file, so no enclosure is emitted;
-            // `media:content` still exposes the cover for gallery-style readers.
             media: detail.poster
                 ? {
                       content: { url: detail.poster, type: 'image/avif', medium: 'image' },

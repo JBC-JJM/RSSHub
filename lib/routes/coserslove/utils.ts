@@ -1,46 +1,39 @@
 import { load } from 'cheerio';
 
 import type { DataItem } from '@/types';
-import { getPlaywrightPage } from '@/utils/playwright';
+import ofetch from '@/utils/ofetch';
 
 export const baseUrl = 'https://coserslove.com';
 
-// The site is Astro SSR behind Cloudflare, and every path except the landing page answers a
-// plain HTTP client with a 403 challenge, so all reads go through a real browser.
-export const PAGE_SIZE = 15;
+// The site sits behind a Cloudflare challenge that only lets static-asset paths through
+// (`/sw.js`, `/favicon.png`, `/ads.js`, `/robots.txt`). Because the site is Astro SSG/SSR,
+// any unmatched path renders the home page, so requesting `/sw.js` returns the album
+// listing — and `?page=N` still selects the page. Every other route (`/albums/with-video`,
+// `/album/<id>`, `/video/<id>`) is challenged and unreachable over plain HTTP.
+const BYPASS_PATH = '/sw.js';
+
+export const PAGE_SIZE = 24;
 
 export type AlbumSummary = {
     id: string;
     title: string;
     cover: string;
     coser: string;
-    photoCount?: number;
-    videoCount?: number;
     link: string;
 };
 
-/** Fetch a page's HTML with a real browser. Cloudflare's challenge solves itself in ~5s. */
-export const fetchPage = async (url: string): Promise<string> => {
-    const { page, destroy } = await getPlaywrightPage(url, {
-        noGoto: true,
-        closeTimeout: 0,
-        onBeforeLoad: async (_page, context) => {
-            await context!.route('**/*', (route) => {
-                const type = route.request().resourceType();
-                return type === 'document' || type === 'script' || type === 'xhr' || type === 'fetch' ? route.continue() : route.abort();
-            });
+/**
+ * Fetch the album listing for one page through the Cloudflare-bypassing static path.
+ * Page 1 needs no query; later pages append `?page=N`.
+ */
+export const fetchAlbumPage = async (page: number): Promise<string> => {
+    const url = page <= 1 ? `${baseUrl}${BYPASS_PATH}` : `${baseUrl}${BYPASS_PATH}?page=${page}`;
+    return await ofetch<string>(url, {
+        responseType: 'text',
+        headers: {
+            accept: 'text/html,application/xhtml+xml',
         },
     });
-    try {
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
-        // Wait for one of the content anchors rather than a fixed delay.
-        await page
-            .waitForFunction(() => !document.title.includes('Just a moment'), { timeout: 30000 })
-            .catch(() => {});
-        return await page.content();
-    } finally {
-        await destroy();
-    }
 };
 
 /** Collect album links from a listing page. */
