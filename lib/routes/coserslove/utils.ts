@@ -180,6 +180,45 @@ export const parseAlbumPhotos = (html: string, albumId: string): string[] => {
 };
 
 /**
+ * The render service keeps a single Chromium, so the real constraint is the number of
+ * renders in flight at once, not the number of albums. Measured: 8 concurrent renders are
+ * comfortable, while one album's 10 pages times 8 albums (80 at once) times the service out.
+ * This gate caps total in-flight renders regardless of how the callers are batched.
+ */
+const MAX_INFLIGHT_RENDERS = 8;
+let inflightRenders = 0;
+const renderWaiters: (() => void)[] = [];
+
+const acquireRenderSlot = async (): Promise<void> => {
+    if (inflightRenders < MAX_INFLIGHT_RENDERS) {
+        inflightRenders++;
+        return;
+    }
+    // Wait for a slot; the releaser hands its slot straight over, so the count stays exact.
+    await new Promise<void>((resolve) => renderWaiters.push(resolve));
+};
+
+const releaseRenderSlot = (): void => {
+    const next = renderWaiters.shift();
+    if (next) {
+        // Transfer the slot instead of decrementing, keeping inflightRenders unchanged.
+        next();
+    } else {
+        inflightRenders--;
+    }
+};
+
+/** Render one page, respecting the global in-flight cap. */
+const renderThrottled = async (url: string): Promise<string> => {
+    await acquireRenderSlot();
+    try {
+        return await renderViaService(url);
+    } finally {
+        releaseRenderSlot();
+    }
+};
+
+/**
  * All photo URLs for one album, walking `/album/<id>/<n>` until a page adds nothing new or
  * the page cap is hit. Cached per album because the walk costs up to 10 renders and an
  * album's photos never change once published.
@@ -217,7 +256,7 @@ const walkAlbumPhotos = async (album: AlbumSummary): Promise<string[]> => {
     // Page 1 tells us the album's real photo count, which decides how many pages to fetch.
     let firstPage: string;
     try {
-        firstPage = await renderViaService(album.link);
+        firstPage = await renderThrottled(album.link);
     } catch {
         return [];
     }
@@ -241,9 +280,9 @@ const walkAlbumPhotos = async (album: AlbumSummary): Promise<string[]> => {
 
     if (pagesWanted > 1) {
         const rest = Array.from({ length: pagesWanted - 1 }, (_, index) => `${album.link}/${index + 2}`);
-        // Pages within one album are independent, so fetch them together; the caller already
-        // bounds how many albums run at once.
-        const rendered = await Promise.allSettled(rest.map((url) => renderViaService(url)));
+        // Pages within one album are independent; the global render gate keeps the total
+        // number of in-flight requests bounded no matter how many albums run at once.
+        const rendered = await Promise.allSettled(rest.map((url) => renderThrottled(url)));
         for (const result of rendered) {
             if (result.status === 'fulfilled') {
                 addPage(result.value);
