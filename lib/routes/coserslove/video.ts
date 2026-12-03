@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
 
-import { baseUrl, buildM3u8Url, buildMp4Url, parseVideoDetail, parseVideoList, renderViaService, toReadableImage } from './utils';
+import { baseUrl, buildMp4Url, parseVideoDetail, parseVideoList, renderViaService, toReadableImage } from './utils';
 
 const MAX_ITEMS = 50;
 
@@ -107,7 +107,11 @@ async function handler(ctx: Context): Promise<Data> {
                 const partLabel = parts.length > 1 ? `第 ${index + 1} 集` : '';
                 const title = [baseTitle, partLabel].filter(Boolean).join(' ');
                 const heading = parts.length > 1 ? `<p><strong>${partLabel}${duration ? ` (${duration})` : ''}</strong></p>` : '';
-                const player = `<video controls poster="${posterUrl}" style="max-width:100%" src="${mp4}"></video>`;
+                // Mirror the attribute shape a known-good feed uses for video that readers do
+                // render: explicit width/height and `controls`, no inline style. A reader
+                // decides how to lay the clip out from these, and an unsized, styled element
+                // is the kind it leaves collapsed.
+                const player = `<video width="1280" height="720" controls="controls" poster="${posterUrl}" src="${mp4}"></video>`;
                 const links = `<p><a href="${pageLink}">查看原页面</a>${parts.length > 1 ? ` · 共 ${parts.length} 集` : ''}</p>`;
 
                 items.push({

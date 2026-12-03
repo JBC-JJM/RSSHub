@@ -140,9 +140,14 @@ export const buildM3u8Url = (videoId: string): string => `https://img.coserslove
 /**
  * Readers play a plain mp4 but will not play an HLS manifest. The site only serves HLS, so
  * the render service remuxes each clip to mp4 on demand (codecs are copied, not re-encoded,
- * and the result is cached), and this is the URL a feed should point at.
+ * and the result is cached).
+ *
+ * The id goes in the path with a real ".mp4" ending. A player decides what a URL is partly
+ * from its extension, and `/mp4?id=...&key=...` ends in a key, which reads as an API call
+ * rather than a media file - so the query string form is only kept for ad-hoc probing.
  */
-export const buildMp4Url = (videoId: string): string => `${RENDER_SERVICE}/mp4?id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(RENDER_KEY)}`;
+export const buildMp4Url = (videoId: string): string =>
+    `${RENDER_SERVICE}/mp4/${videoId}.mp4?key=${encodeURIComponent(RENDER_KEY)}`;
 
 /** The player config (m3u8 + poster) ships inside an `astro-island` props attribute. */
 export const parseVideoDetail = (html: string): VideoDetail => {
