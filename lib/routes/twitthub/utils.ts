@@ -1,0 +1,179 @@
+import { load } from 'cheerio';
+
+import type { DataItem } from '@/types';
+import ofetch from '@/utils/ofetch';
+
+export const baseUrl = 'https://www.twitthub.com';
+
+// twitthub.com is a Next.js app behind a Vercel Security Checkpoint, so pages are fetched
+// through a self-hosted Chromium renderer (the same one the coserslove route uses, because
+// Vercel has no browser binary). Deployment: https://github.com/JBC-JJM/coserslove-render
+const RENDER_SERVICE = 'https://3000-agrdo3niil5z6els4cr2psspcq.instabox.tech';
+const RENDER_KEY = 'csr_0d779862addacd058b82c80abd5e508a05522555cf1a3682';
+
+export type VideoItem = {
+    tweetId: string;
+    /** Path on twitthub, `/v/<tweetId>`. */
+    link: string;
+    title: string;
+    author: string;
+    thumbnail: string;
+    durationText: string;
+    publishedAt?: Date;
+};
+
+/** Render a checkpoint-protected page to HTML. */
+export const renderViaService = async (url: string): Promise<string> =>
+    await ofetch<string>(`${RENDER_SERVICE}/render?url=${encodeURIComponent(url)}&key=${encodeURIComponent(RENDER_KEY)}`, {
+        responseType: 'text',
+        timeout: 120000,
+    });
+
+/**
+ * Playable mp4 for one tweet, proxied through the render service.
+ *
+ * The origin serves video from `media.twitthub.com`, where a signed url is handed out by
+ * `POST /token` and is only accepted from the browser session that minted it - a plain fetch
+ * with the token still gets `invalid_media_token`. The render service keeps that session and
+ * relays the bytes, so this URL behaves like an ordinary mp4 with Range support.
+ */
+export const toPlaybackUrl = (tweetId: string): string => `${RENDER_SERVICE}/th/${tweetId}.mp4?key=${encodeURIComponent(RENDER_KEY)}`;
+
+/** Thumbnails come from Supabase storage; they are webp and readers handle it fine. */
+export const toThumbnail = (url: string): string => url;
+
+const cleanText = (value: string): string => value.replaceAll(/\s+/g, ' ').trim();
+
+/**
+ * Videos on the listing page. Each card is `<article>` holding a `/v/<id>` anchor, a
+ * thumbnail `<img>`, an author link and a duration badge.
+ */
+export const parseListing = (html: string): VideoItem[] => {
+    const $ = load(html);
+    const items: VideoItem[] = [];
+    const seen = new Set<string>();
+
+    $('article').each((__, element) => {
+        const card = $(element);
+        const anchor = card.find('a[href^="/v/"]').first();
+        const href = anchor.attr('href') ?? '';
+        const tweetId = href.match(/^\/v\/(\d+)/)?.[1];
+        if (!tweetId || seen.has(tweetId)) {
+            return;
+        }
+
+        const img = card.find('img').first();
+        const thumbnail = img.attr('src') ?? '';
+
+        // The card's accessible label is either "Watch Video shared by @handle" or
+        // "Watch <the tweet's own text>" - the latter is a far better title than a handle.
+        const label = anchor.attr('aria-label') ?? '';
+        const labelBody = label.replace(/^Watch\s+/, '').trim();
+        const authorFromLabel = labelBody.match(/shared by @(\S+)/)?.[1] ?? '';
+        const tweetText = authorFromLabel ? '' : labelBody.replace(/^Video shared by @\S+\s*/, '').trim();
+        const author =
+            authorFromLabel ||
+            card
+                .find('a[href^="https://x.com/"]')
+                .first()
+                .attr('href')
+                ?.replace('https://x.com/', '') ||
+            '';
+
+        // A duration badge renders as "9:57"; take it from the card text.
+        const durationText = card.text().match(/\b\d{1,2}:\d{2}(?::\d{2})?\b/)?.[0] ?? '';
+
+        seen.add(tweetId);
+        items.push({
+            tweetId,
+            link: `${baseUrl}${href}`,
+            // Prefer the tweet's own words; the detail page's generic name is a fallback.
+            title: tweetText,
+            author,
+            thumbnail,
+            durationText,
+        });
+    });
+
+    return items;
+};
+
+/**
+ * Fill in title and publish time from a detail page. The page ships a schema.org VideoObject
+ * in `ld+json`, which carries the upload date and name, plus the author in its React payload.
+ */
+export const parseDetail = (html: string): { title?: string; publishedAt?: Date; durationText?: string } => {
+    const $ = load(html);
+
+    let title: string | undefined;
+    let publishedAt: Date | undefined;
+    let durationText: string | undefined;
+
+    $('script[type="application/ld+json"]').each((__, element) => {
+        const raw = $(element).text();
+        try {
+            const data = JSON.parse(raw);
+            if (data?.['@type'] === 'VideoObject') {
+                title = typeof data.name === 'string' ? data.name : undefined;
+                if (typeof data.uploadDate === 'string') {
+                    const parsed = new Date(data.uploadDate);
+                    if (!Number.isNaN(parsed.getTime())) {
+                        publishedAt = parsed;
+                    }
+                }
+                // ISO 8601 duration, e.g. "PT597S".
+                if (typeof data.duration === 'string') {
+                    durationText = isoDurationToClock(data.duration) ?? durationText;
+                }
+            }
+        } catch {
+            // A malformed block is not worth failing the whole item over.
+        }
+    });
+
+    return { title, publishedAt, durationText };
+};
+
+/** "PT597S" / "PT1H2M3S" -> "9:57" / "1:02:03". */
+export const isoDurationToClock = (iso: string): string | undefined => {
+    const m = /^P(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)$/.exec(iso.trim());
+    if (!m) {
+        return undefined;
+    }
+    const hours = Number(m[1] ?? 0);
+    const minutes = Number(m[2] ?? 0);
+    const seconds = Number(m[3] ?? 0);
+    if (!hours && !minutes && !seconds) {
+        return undefined;
+    }
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
+};
+
+/**
+ * Build the feed item. The player is a plain `<video>` pointing at the proxied mp4 - readers
+ * such as Inoreader ignore an HLS manifest but do render an mp4 with an explicit size.
+ */
+export const toDataItem = (video: VideoItem): DataItem => {
+    const title = video.title || (video.author ? `@${video.author} 的视频` : video.tweetId);
+    const details = [video.author ? `@${video.author}` : '', video.durationText].filter(Boolean).join(' · ');
+    const player = `<video width="1280" height="720" controls="controls" poster="${video.thumbnail}" src="${toPlaybackUrl(video.tweetId)}"></video>`;
+    const footer = `<p>${details ? `${details} · ` : ''}<a href="${video.link}">查看原页面</a></p>`;
+
+    return {
+        title,
+        link: video.link,
+        description: `${player}${footer}`,
+        author: video.author || undefined,
+        image: video.thumbnail || undefined,
+        pubDate: video.publishedAt,
+        enclosure_url: toPlaybackUrl(video.tweetId),
+        enclosure_type: 'video/mp4',
+        media: video.thumbnail
+            ? {
+                  content: { url: toPlaybackUrl(video.tweetId), type: 'video/mp4', medium: 'video' },
+                  thumbnail: { url: video.thumbnail },
+              }
+            : undefined,
+    };
+};
