@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
 
-import { baseUrl, buildMp4Url, parseVideoDetail, parseVideoList, renderViaService, toReadableImage } from './utils';
+import { baseUrl, buildM3u8Url, buildMp4Url, parseVideoDetail, parseVideoList, renderViaService, toReadableImage } from './utils';
 
 const MAX_ITEMS = 50;
 
@@ -99,8 +99,10 @@ async function handler(ctx: Context): Promise<Data> {
             // cannot open. Separate items give every part its own player and its own page.
             for (const [index, part] of parts.entries()) {
                 // Readers play mp4 but not an HLS manifest, so the player points at the
-                // remuxed mp4. The HLS URL stays available on the page itself.
+                // remuxed mp4. The original HLS stream is linked underneath as well: it is the
+                // untouched source (no transcode, no re-encode) for anyone who wants it.
                 const mp4 = buildMp4Url(part.id);
+                const originalStream = buildM3u8Url(part.id);
                 const pageLink = `${baseUrl}/video/${part.id}`;
                 const duration = formatDuration(part.durationSeconds);
                 const partLabel = parts.length > 1 ? `第 ${index + 1} 集` : '';
@@ -112,7 +114,10 @@ async function handler(ctx: Context): Promise<Data> {
                 // collapsed - but the literal 1280 would overflow a phone, so the inline style
                 // caps the box to the available width while keeping the aspect ratio.
                 const player = `<video width="1280" height="720" controls="controls" poster="${posterUrl}" src="${mp4}" style="max-width:100%;height:auto;display:block"></video>`;
-                const links = `<p><a href="${pageLink}">查看原页面</a>${parts.length > 1 ? ` · 共 ${parts.length} 集` : ''}</p>`;
+                const links =
+                    `<p><a href="${originalStream}">原视频（HLS/m3u8）</a>` +
+                    ` · <a href="${pageLink}">查看原页面</a>` +
+                    `${parts.length > 1 ? ` · 共 ${parts.length} 集` : ''}</p>`;
 
                 items.push({
                     title,

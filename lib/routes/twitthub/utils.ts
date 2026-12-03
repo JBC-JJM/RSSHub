@@ -160,21 +160,29 @@ export const toDataItem = (video: VideoItem): DataItem => {
     // width/height are what makes readers lay out a player at all, but the literal values
     // would overflow a phone. The inline style caps the rendered box to the column width
     // while keeping the attributes for detection and aspect ratio.
-    const player = `<video width="1280" height="720" controls="controls" poster="${video.thumbnail}" src="${toPlaybackUrl(video.tweetId)}" style="max-width:100%;height:auto;display:block"></video>`;
-    const footer = `<p>${details ? `${details} · ` : ''}<a href="${video.link}">查看原页面</a></p>`;
+    const playback = toPlaybackUrl(video.tweetId);
+    const player = `<video width="1280" height="720" controls="controls" poster="${video.thumbnail}" src="${playback}" style="max-width:100%;height:auto;display:block"></video>`;
+    // The origin has no permanent direct URL to hand out: media.twitthub.com issues a signed
+    // link per session from POST /token, and that link only works while the session that
+    // minted it is alive. So "original video" here is the freshly-remuxed mp4 this service
+    // relays - the exact file the player uses, openable on its own in a browser.
+    const links =
+        `<p><a href="${playback}">原视频（mp4 直链）</a>` +
+        ` · <a href="${video.link}">查看原页面</a></p>`;
+    const footer = `<p>${details}</p>`;
 
     return {
         title,
         link: video.link,
-        description: `${player}${footer}`,
+        description: `${player}${links}${footer}`,
         author: video.author || undefined,
         image: video.thumbnail || undefined,
         pubDate: video.publishedAt,
-        enclosure_url: toPlaybackUrl(video.tweetId),
+        enclosure_url: playback,
         enclosure_type: 'video/mp4',
         media: video.thumbnail
             ? {
-                  content: { url: toPlaybackUrl(video.tweetId), type: 'video/mp4', medium: 'video' },
+                  content: { url: playback, type: 'video/mp4', medium: 'video' },
                   thumbnail: { url: video.thumbnail },
               }
             : undefined,
