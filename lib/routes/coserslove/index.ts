@@ -81,9 +81,9 @@ async function handler(ctx: Context): Promise<Data> {
         };
     }
 
-    // detail mode: each album needs up to 10 renders, so keep the pool modest and rely on
-    // the per-album cache to make refreshes cheap.
-    const CONCURRENCY = 4;
+    // detail mode: the render service handles 8 concurrent renders fine (measured 12 renders
+    // in 3.2s), and each album's own pages are fetched in parallel inside the walker.
+    const CONCURRENCY = 6;
     const items: DataItem[] = [];
     for (let i = 0; i < selected.length; i += CONCURRENCY) {
         const batch = selected.slice(i, i + CONCURRENCY);

@@ -214,33 +214,40 @@ export const collectAlbumPhotos = async (album: AlbumSummary): Promise<string[]>
 };
 
 const walkAlbumPhotos = async (album: AlbumSummary): Promise<string[]> => {
+    // Page 1 tells us the album's real photo count, which decides how many pages to fetch.
+    let firstPage: string;
+    try {
+        firstPage = await renderViaService(album.link);
+    } catch {
+        return [];
+    }
+
     const photos: string[] = [];
     const seen = new Set<string>();
-    let total: number | undefined;
-
-    for (let page = 1; page <= MAX_PHOTO_PAGES; page++) {
-        const url = page === 1 ? album.link : `${album.link}/${page}`;
-        let html: string;
-        try {
-            html = await renderViaService(url);
-        } catch {
-            // A single failed page should not discard the photos already found.
-            break;
-        }
-        if (page === 1) {
-            total = parsePhotoCount(html);
-        }
-        let added = 0;
+    const addPage = (html: string) => {
         for (const photo of parseAlbumPhotos(html, album.id)) {
             if (!seen.has(photo)) {
                 seen.add(photo);
                 photos.push(photo);
-                added++;
             }
         }
-        // No new photos means the pagination ran out; reaching `total` is the other stop.
-        if (added === 0 || (total !== undefined && photos.length >= total)) {
-            break;
+    };
+    addPage(firstPage);
+
+    // The site claims `total` photos but only ever exposes 7 per page, so the number of pages
+    // worth fetching is `total / 7`, clamped to the site's own 10-page ceiling.
+    const total = parsePhotoCount(firstPage);
+    const pagesWanted = total === undefined ? MAX_PHOTO_PAGES : Math.min(MAX_PHOTO_PAGES, Math.ceil(total / PHOTOS_PER_PAGE));
+
+    if (pagesWanted > 1) {
+        const rest = Array.from({ length: pagesWanted - 1 }, (_, index) => `${album.link}/${index + 2}`);
+        // Pages within one album are independent, so fetch them together; the caller already
+        // bounds how many albums run at once.
+        const rendered = await Promise.allSettled(rest.map((url) => renderViaService(url)));
+        for (const result of rendered) {
+            if (result.status === 'fulfilled') {
+                addPage(result.value);
+            }
         }
     }
 
