@@ -30,7 +30,7 @@ export const route: Route = {
     handler,
     description: `抓取 coserslove.com 中「含视频的图集」，每个视频带上它的**全部分集**（P1、P2…），每次刷新取前 50 条。
 
-页面受 Cloudflare 质询保护，通过自建渲染服务取回 HTML（该服务用真实 Chromium 过挑战）。视频为 HLS 流，正文为每一集内嵌 \`<video>\` 播放器并附 m3u8 直链。
+页面受 Cloudflare 质询保护，通过自建渲染服务取回 HTML（该服务用真实 Chromium 过挑战）。站点只提供 HLS（m3u8）流，而多数阅读器不会加载 HLS 播放器，因此正文里给出的是**由渲染服务按需转封装出的 mp4**（复制编码、非重编码，约 1-2 秒，结果缓存），阅读器可以直接内嵌播放。
 
 分集列表来自详情页的「选集」数据，一次渲染即可拿到所有分集；实测流地址的路径 token 全站一致，因此其余分集无需再单独渲染。`,
 };
@@ -98,7 +98,6 @@ async function handler(ctx: Context): Promise<Data> {
             // all but part 1 - and the leftover link pointed at master.m3u8, which a browser
             // cannot open. Separate items give every part its own player and its own page.
             for (const [index, part] of parts.entries()) {
-                const stream = buildM3u8Url(part.id);
                 // Readers play mp4 but not an HLS manifest, so the player points at the
                 // remuxed mp4. The HLS URL stays available on the page itself.
                 const mp4 = buildMp4Url(part.id);
