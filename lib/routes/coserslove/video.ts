@@ -112,12 +112,20 @@ async function handler(ctx: Context): Promise<Data> {
                     link: pageLink,
                     description: `${heading}${player}${links}`,
                     image: posterUrl || undefined,
-                    media: posterUrl
-                        ? {
-                              content: { url: posterUrl, type: 'image/jpeg', medium: 'image' },
-                              thumbnail: { url: posterUrl },
-                          }
-                        : undefined,
+                    // <enclosure> is where RSS declares the item's playable file, and readers
+                    // build their player from it. It used to carry the cover image, which told
+                    // readers the item had no video at all. The stream goes here; the cover
+                    // moves to media:thumbnail, which is what it is.
+                    enclosure_url: stream,
+                    enclosure_type: 'application/vnd.apple.mpegurl',
+                    media: {
+                        content: {
+                            url: stream,
+                            type: 'application/vnd.apple.mpegurl',
+                            medium: 'video',
+                        },
+                        thumbnail: posterUrl ? { url: posterUrl } : undefined,
+                    },
                 });
             }
         }
