@@ -4,6 +4,10 @@ import type { Data, DataItem, Route } from '@/types';
 import { baseUrl, collectAlbumPhotos, fetchAlbumPage, PAGE_SIZE, parseAlbumList, toDataItem, toReadableImage } from './utils';
 
 const MAX_ITEMS = 50;
+// Detail mode renders every photo page of every album. A serverless invocation cannot do
+// that for 50 albums (each needs up to 10 renders), so the album count is capped; the
+// per-album cache then makes later refreshes cheap.
+const MAX_DETAIL_ITEMS = 12;
 
 export const route: Route = {
     path: '/album',
@@ -21,7 +25,7 @@ export const route: Route = {
         nsfw: true,
     },
     parameters: {
-        detail: '设为 1 时进入每个图集抓取图片（较慢，每套最多 10 页渲染，结果缓存一天）；默认只输出封面',
+        detail: '设为 1 时进入每个图集抓取图片（较慢，受渲染时间限制最多 12 套，结果缓存一天）；默认只输出封面',
     },
     radar: [
         {
@@ -39,8 +43,9 @@ export const route: Route = {
 
 async function handler(ctx: Context): Promise<Data> {
     const requested = Number(ctx.req.query('limit') ?? MAX_ITEMS) || MAX_ITEMS;
-    const limit = Math.min(requested, MAX_ITEMS);
     const withDetail = ctx.req.query('detail') === '1';
+    // Detail mode is bounded by render time, not by the feed length.
+    const limit = Math.min(requested, withDetail ? MAX_DETAIL_ITEMS : MAX_ITEMS);
     const pageCount = Math.ceil(limit / PAGE_SIZE);
 
     const albums = [];
@@ -76,9 +81,9 @@ async function handler(ctx: Context): Promise<Data> {
         };
     }
 
-    // detail mode: each album needs up to 10 renders, so keep the pool small and rely on the
-    // per-album cache to make refreshes cheap.
-    const CONCURRENCY = 3;
+    // detail mode: each album needs up to 10 renders, so keep the pool modest and rely on
+    // the per-album cache to make refreshes cheap.
+    const CONCURRENCY = 4;
     const items: DataItem[] = [];
     for (let i = 0; i < selected.length; i += CONCURRENCY) {
         const batch = selected.slice(i, i + CONCURRENCY);

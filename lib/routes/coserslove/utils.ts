@@ -14,6 +14,8 @@ export const baseUrl = 'https://coserslove.com';
  */
 export const PHOTOS_PER_PAGE = 7;
 export const MAX_PHOTO_PAGES = 10;
+// Photos of a published album never change, so a long cache is safe.
+const PHOTO_CACHE_SECONDS = 60 * 60 * 24;
 
 // The site sits behind a Cloudflare challenge that only lets static-asset paths through
 // (`/sw.js`, `/favicon.png`, `/ads.js`, `/robots.txt`). Because the site is Astro SSG/SSR,
@@ -177,59 +179,73 @@ export const parseAlbumPhotos = (html: string, albumId: string): string[] => {
     return out;
 };
 
-/** Serialise render calls: the service holds one Chromium, so parallel requests queue anyway. */
-let renderChain: Promise<unknown> = Promise.resolve();
-const renderQueue = <T>(task: () => Promise<T>): Promise<T> => {
-    const run = renderChain.then(task, task);
-    // Keep the chain alive even when a task rejects.
-    renderChain = run.catch(() => undefined);
-    return run;
-};
-
 /**
  * All photo URLs for one album, walking `/album/<id>/<n>` until a page adds nothing new or
- * the page cap is hit. Cached per album because the walk costs up to 10 renders (~40s) and
- * an album's photos never change once published.
+ * the page cap is hit. Cached per album because the walk costs up to 10 renders and an
+ * album's photos never change once published.
+ *
+ * An empty result is deliberately NOT cached: a render can fail transiently (the service
+ * restarts, or a serverless invocation is cut short), and caching `[]` would pin the album
+ * to a cover-only item for a whole day.
  */
-export const collectAlbumPhotos = (album: AlbumSummary): Promise<string[]> =>
-    cache.tryGet(
-        `coserslove:album:${album.id}`,
-        async () => {
-            const photos: string[] = [];
-            const seen = new Set<string>();
-            let total: number | undefined;
+export const collectAlbumPhotos = async (album: AlbumSummary): Promise<string[]> => {
+    const key = `coserslove:album:${album.id}`;
 
-            for (let page = 1; page <= MAX_PHOTO_PAGES; page++) {
-                const url = page === 1 ? album.link : `${album.link}/${page}`;
-                let html: string;
-                try {
-                    html = await renderQueue(() => renderViaService(url));
-                } catch {
-                    // A single failed page should not discard the photos already found.
-                    break;
-                }
-                if (page === 1) {
-                    total = parsePhotoCount(html);
-                }
-                let added = 0;
-                for (const photo of parseAlbumPhotos(html, album.id)) {
-                    if (!seen.has(photo)) {
-                        seen.add(photo);
-                        photos.push(photo);
-                        added++;
-                    }
-                }
-                // No new photos means the pagination ran out; reaching `total` is the other stop.
-                if (added === 0 || (total !== undefined && photos.length >= total)) {
-                    break;
-                }
+    // Read by hand rather than via cache.tryGet: an empty result must never be stored, or a
+    // transient render failure would pin the album to a cover-only item for a whole day.
+    const cached = await cache.get(key);
+    if (typeof cached === 'string' && cached) {
+        try {
+            const parsed = JSON.parse(cached);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                return parsed;
             }
+        } catch {
+            // Corrupt entry: fall through and rebuild it.
+        }
+    }
 
-            return photos;
-        },
-        // Photos of a published album are stable, so cache for a day.
-        60 * 60 * 24
-    );
+    const photos = await walkAlbumPhotos(album);
+    if (photos.length > 0) {
+        cache.set(key, JSON.stringify(photos), PHOTO_CACHE_SECONDS);
+    }
+
+    return photos;
+};
+
+const walkAlbumPhotos = async (album: AlbumSummary): Promise<string[]> => {
+    const photos: string[] = [];
+    const seen = new Set<string>();
+    let total: number | undefined;
+
+    for (let page = 1; page <= MAX_PHOTO_PAGES; page++) {
+        const url = page === 1 ? album.link : `${album.link}/${page}`;
+        let html: string;
+        try {
+            html = await renderViaService(url);
+        } catch {
+            // A single failed page should not discard the photos already found.
+            break;
+        }
+        if (page === 1) {
+            total = parsePhotoCount(html);
+        }
+        let added = 0;
+        for (const photo of parseAlbumPhotos(html, album.id)) {
+            if (!seen.has(photo)) {
+                seen.add(photo);
+                photos.push(photo);
+                added++;
+            }
+        }
+        // No new photos means the pagination ran out; reaching `total` is the other stop.
+        if (added === 0 || (total !== undefined && photos.length >= total)) {
+            break;
+        }
+    }
+
+    return photos;
+};
 
 export const toDataItem = (album: AlbumSummary, pubDate?: Date): DataItem => {
     // Points at the JPEG-transcoded cover so readers that cannot decode AVIF still show it.
