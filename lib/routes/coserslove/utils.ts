@@ -124,11 +124,25 @@ export type VideoDetail = {
     poster?: string;
     videoCount?: number;
     index?: number;
+    /** Every part of this video, in order. A page lists them all, not just the current one. */
+    parts: { id: string; durationSeconds?: number }[];
 };
+
+/**
+ * The stream path segment after the video id is a site-wide constant (verified against four
+ * unrelated videos, and a wrong hash 404s), so any part's stream URL can be built from its id
+ * without rendering that part's page.
+ */
+const VIDEO_PATH_TOKEN = 'ceb06b5e31bc0d1c57b65097ac2df238a381fbf067511c575a7b18431e7c43c7';
+
+export const buildM3u8Url = (videoId: string): string => `https://img.coserslove.com/videos/${videoId}/${VIDEO_PATH_TOKEN}/master.m3u8`;
 
 /** The player config (m3u8 + poster) ships inside an `astro-island` props attribute. */
 export const parseVideoDetail = (html: string): VideoDetail => {
-    const title = load(html)('title').text().replace(/\s*-\s*Cosers爱\s*$/, '').trim();
+    const title = load(html)('title')
+        .text()
+        .replace(/\s*-\s*Cosers爱\s*$/, '')
+        .trim();
     const m3u8 = html.match(/https:\/\/img\.coserslove\.com\/videos\/[^\s"'<>&\\]+\.m3u8/)?.[0];
     const poster = html.match(/poster="([^"]+)"/)?.[1];
     // "视频 1/2" in the title tells how many clips this album has.
@@ -139,7 +153,55 @@ export const parseVideoDetail = (html: string): VideoDetail => {
         poster,
         index: fraction ? Number(fraction[1]) : undefined,
         videoCount: fraction ? Number(fraction[2]) : undefined,
+        parts: parseVideoParts(html),
     };
+};
+
+/**
+ * The episode selector ("选集") is serialised into an `astro-island` props attribute shaped
+ * like `{"videos":[[{"id":[0,"<uuid>"],"duration_seconds":[0,102]}, …]],"currentPart":[0,0]}`.
+ * The attribute's quotes arrive HTML-escaped, so the blob is decoded first. Every part page
+ * carries the full list, so a single render is enough to enumerate a whole series.
+ */
+export const parseVideoParts = (html: string): { id: string; durationSeconds?: number }[] => {
+    // Many islands carry a `props` attribute; only the part selector holds the `videos` array
+    // (the player's props merely contain a URL ending in `/videos/...`).
+    let props: string | undefined;
+    for (const match of html.matchAll(/props="([^"]*)"/g)) {
+        const decoded = match[1].replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&').replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+        if (decoded.includes('"videos":[1,[[')) {
+            props = decoded;
+            break;
+        }
+    }
+    if (!props) {
+        return [];
+    }
+
+    const parts: { id: string; durationSeconds?: number }[] = [];
+    const seen = new Set<string>();
+    // Each part is `{"id":[0,"<uuid>"],"duration_seconds":[0,<n>]}`; read both in one pass so
+    // the duration stays paired with its own id rather than its position.
+    for (const match of props.matchAll(/\{"id":\[0,"([0-9a-f-]{36})"\],"duration_seconds":\[0,(\d+)\]\}/g)) {
+        const [, id, duration] = match;
+        if (!seen.has(id)) {
+            seen.add(id);
+            parts.push({ id, durationSeconds: Number(duration) });
+        }
+    }
+
+    // Fall back to bare ids when the duration field is absent.
+    if (parts.length === 0) {
+        for (const match of props.matchAll(/"id":\[0,"([0-9a-f-]{36})"\]/g)) {
+            const id = match[1];
+            if (!seen.has(id)) {
+                seen.add(id);
+                parts.push({ id });
+            }
+        }
+    }
+
+    return parts;
 };
 
 /** Photo count for an album, taken from the download button label ("… • 148张图片"). */

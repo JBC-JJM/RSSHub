@@ -1,9 +1,8 @@
-import { load } from 'cheerio';
 import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
 
-import { baseUrl, parseVideoDetail, parseVideoList, renderViaService, toReadableImage } from './utils';
+import { baseUrl, buildM3u8Url, parseVideoDetail, parseVideoList, renderViaService, toReadableImage } from './utils';
 
 const MAX_ITEMS = 50;
 
@@ -29,9 +28,20 @@ export const route: Route = {
         },
     ],
     handler,
-    description: `抓取 coserslove.com 中「含视频的图集」，每次刷新取前 50 条。
+    description: `抓取 coserslove.com 中「含视频的图集」，每个视频带上它的**全部分集**（P1、P2…），每次刷新取前 50 条。
 
-页面受 Cloudflare 质询保护，通过自建渲染服务取回 HTML（该服务用真实 Chromium 过挑战）。视频为 HLS 流，正文内嵌 \`<video>\` 播放器并附 m3u8 直链。`,
+页面受 Cloudflare 质询保护，通过自建渲染服务取回 HTML（该服务用真实 Chromium 过挑战）。视频为 HLS 流，正文为每一集内嵌 \`<video>\` 播放器并附 m3u8 直链。
+
+分集列表来自详情页的「选集」数据，一次渲染即可拿到所有分集；实测流地址的路径 token 全站一致，因此其余分集无需再单独渲染。`,
+};
+
+const formatDuration = (seconds?: number): string => {
+    if (!seconds || seconds <= 0) {
+        return '';
+    }
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    return `${minutes}:${String(rest).padStart(2, '0')}`;
 };
 
 async function handler(ctx: Context): Promise<Data> {
@@ -41,7 +51,7 @@ async function handler(ctx: Context): Promise<Data> {
     const listHtml = await renderViaService(`${baseUrl}/albums/with-video`);
     const videos = parseVideoList(listHtml).slice(0, limit);
 
-    // Each detail page is a separate ~5s render. Serial execution would exceed the serverless
+    // Each detail page is a separate render. Serial execution would exceed the serverless
     // timeout, so run a small pool; the service tolerates a few concurrent tabs.
     const items: DataItem[] = [];
     const CONCURRENCY = 4;
@@ -67,21 +77,32 @@ async function handler(ctx: Context): Promise<Data> {
                 });
                 continue;
             }
-            const m3u8 = detail.m3u8;
-            const posterUrl = detail.poster ? toReadableImage(detail.poster) : '';
 
-            // HLS plays inline in Safari and readers that ship an HLS player; elsewhere the
-            // poster plus the direct link still identify the clip.
-            const videoTag = m3u8 ? `<video controls poster="${posterUrl}" style="max-width:100%" src="${m3u8}"></video>` : '';
-            const poster = posterUrl ? `<p><img src="${posterUrl}"></p>` : '';
-            const links = m3u8
-                ? `<p><a href="${m3u8}">视频直链 (HLS)</a> · <a href="${video.link}">查看原页面</a></p>`
-                : `<p><a href="${video.link}">查看原页面</a></p>`;
+            const posterUrl = detail.poster ? toReadableImage(detail.poster) : '';
+            // A page lists every part of the video; fall back to the current page if not.
+            const parts = detail.parts.length > 0 ? detail.parts : [{ id: video.id }];
+
+            // The item title carries the clip name without the "视频 1/2" suffix, so a
+            // multi-part video reads as one entry with numbered players inside.
+            const title = detail.title.replace(/\s*-\s*视频\s*\d+\s*\/\s*\d+\s*$/, '').trim() || video.id;
+
+            const players = parts
+                .map((part, index) => {
+                    const stream = buildM3u8Url(part.id);
+                    const duration = formatDuration(part.durationSeconds);
+                    const label = parts.length > 1 ? `第 ${index + 1} 集${duration ? ` (${duration})` : ''}` : '';
+                    const videoTag = `<video controls poster="${posterUrl}" style="max-width:100%" src="${stream}"></video>`;
+                    const link = `<p><a href="${stream}">${label || '视频直链 (HLS)'}</a></p>`;
+                    return `<div style="margin-bottom:16px">${parts.length > 1 ? `<p><strong>${label}</strong></p>` : ''}${videoTag}${link}</div>`;
+                })
+                .join('');
+
+            const footer = `<p>共 ${parts.length} 集 · <a href="${video.link}">查看原页面</a></p>`;
 
             items.push({
-                title: detail.title || video.id,
+                title,
                 link: video.link,
-                description: `${videoTag}${poster}${links}`,
+                description: `${players}${footer}`,
                 image: posterUrl || undefined,
                 media: posterUrl
                     ? {
