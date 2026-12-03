@@ -69,6 +69,52 @@ export const renderViaService = async (url: string): Promise<string> => {
 };
 
 /**
+ * Persistent cache on the render host.
+ *
+ * RSSHub's own cache is in-process on Vercel, so it dies with every cold start. That made a
+ * 48-album refresh re-render everything (~79s) and blow past Inoreader's 60s fetch limit even
+ * when nothing had changed. Anything expensive goes through here instead, on a host that
+ * stays up.
+ */
+export const remoteCacheGet = async (key: string): Promise<string | null> => {
+    try {
+        const res = await ofetch<{ hit: boolean; value?: string }>(
+            `${RENDER_SERVICE}/cache?k=${encodeURIComponent(key)}&key=${encodeURIComponent(RENDER_KEY)}`,
+            { timeout: 15000, ignoreResponseError: true }
+        );
+        return res?.hit && typeof res.value === 'string' ? res.value : null;
+    } catch {
+        return null;
+    }
+};
+
+export const remoteCacheSet = async (key: string, value: string, ttlSeconds: number): Promise<void> => {
+    try {
+        await ofetch(`${RENDER_SERVICE}/cache?k=${encodeURIComponent(key)}&key=${encodeURIComponent(RENDER_KEY)}`, {
+            method: 'PUT',
+            body: { value, ttl: ttlSeconds },
+            timeout: 15000,
+            ignoreResponseError: true,
+        });
+    } catch {
+        // A cache write failure must never fail the request.
+    }
+};
+
+/** Read JSON from the remote cache, falling back to `null` on any problem. */
+export const remoteCacheGetJson = async <T>(key: string): Promise<T | null> => {
+    const raw = await remoteCacheGet(key);
+    if (!raw) {
+        return null;
+    }
+    try {
+        return JSON.parse(raw) as T;
+    } catch {
+        return null;
+    }
+};
+
+/**
  * Fetch the album listing for one page through the Cloudflare-bypassing static path.
  * Page 1 needs no query; later pages append `?page=N`.
  */
@@ -316,6 +362,14 @@ const renderThrottled = async (url: string): Promise<string> => {
 export const collectAlbumPhotos = async (album: AlbumSummary): Promise<string[]> => {
     const key = `coserslove:album:${album.id}`;
 
+    // An album's photos are fixed once published, so the persistent copy is trusted first.
+    // This is what keeps a refresh fast: only albums never seen before cost renders.
+    const remote = await remoteCacheGetJson<string[]>(key);
+    if (Array.isArray(remote) && remote.length > 0) {
+        return remote;
+    }
+
+    // Then the in-process cache, which at least saves work within one invocation.
     // Read by hand rather than via cache.tryGet: an empty result must never be stored, or a
     // transient render failure would pin the album to a cover-only item for a whole day.
     const cached = await cache.get(key);
@@ -333,6 +387,7 @@ export const collectAlbumPhotos = async (album: AlbumSummary): Promise<string[]>
     const photos = await walkAlbumPhotos(album);
     if (photos.length > 0) {
         cache.set(key, JSON.stringify(photos), PHOTO_CACHE_SECONDS);
+        await remoteCacheSet(key, JSON.stringify(photos), PHOTO_CACHE_SECONDS);
     }
 
     return photos;
