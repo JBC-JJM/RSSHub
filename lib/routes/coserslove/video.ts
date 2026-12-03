@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
 
-import { baseUrl, buildM3u8Url, parseVideoDetail, parseVideoList, renderViaService, toReadableImage } from './utils';
+import { baseUrl, buildM3u8Url, buildMp4Url, parseVideoDetail, parseVideoList, renderViaService, toReadableImage } from './utils';
 
 const MAX_ITEMS = 50;
 
@@ -99,12 +99,15 @@ async function handler(ctx: Context): Promise<Data> {
             // cannot open. Separate items give every part its own player and its own page.
             for (const [index, part] of parts.entries()) {
                 const stream = buildM3u8Url(part.id);
+                // Readers play mp4 but not an HLS manifest, so the player points at the
+                // remuxed mp4. The HLS URL stays available on the page itself.
+                const mp4 = buildMp4Url(part.id);
                 const pageLink = `${baseUrl}/video/${part.id}`;
                 const duration = formatDuration(part.durationSeconds);
                 const partLabel = parts.length > 1 ? `第 ${index + 1} 集` : '';
                 const title = [baseTitle, partLabel].filter(Boolean).join(' ');
                 const heading = parts.length > 1 ? `<p><strong>${partLabel}${duration ? ` (${duration})` : ''}</strong></p>` : '';
-                const player = `<video controls poster="${posterUrl}" style="max-width:100%" src="${stream}"></video>`;
+                const player = `<video controls poster="${posterUrl}" style="max-width:100%" src="${mp4}"></video>`;
                 const links = `<p><a href="${pageLink}">查看原页面</a>${parts.length > 1 ? ` · 共 ${parts.length} 集` : ''}</p>`;
 
                 items.push({
@@ -112,18 +115,15 @@ async function handler(ctx: Context): Promise<Data> {
                     link: pageLink,
                     description: `${heading}${player}${links}`,
                     image: posterUrl || undefined,
-                    // <enclosure> is where RSS declares the item's playable file, and readers
-                    // build their player from it. It used to carry the cover image, which told
-                    // readers the item had no video at all. The stream goes here; the cover
-                    // moves to media:thumbnail, which is what it is.
-                    enclosure_url: stream,
-                    enclosure_type: 'application/vnd.apple.mpegurl',
+                    // A working reference feed (RSSHub's own twitter route) carries no
+                    // enclosure and no media:* at all: readers pick the clip out of the
+                    // description's <video> tag. Declaring the mp4 as the enclosure is the
+                    // same signal in the canonical form, and lets players that only read
+                    // enclosures find it too.
+                    enclosure_url: mp4,
+                    enclosure_type: 'video/mp4',
                     media: {
-                        content: {
-                            url: stream,
-                            type: 'application/vnd.apple.mpegurl',
-                            medium: 'video',
-                        },
+                        content: { url: mp4, type: 'video/mp4', medium: 'video' },
                         thumbnail: posterUrl ? { url: posterUrl } : undefined,
                     },
                 });

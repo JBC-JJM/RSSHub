@@ -137,6 +137,13 @@ const VIDEO_PATH_TOKEN = 'ceb06b5e31bc0d1c57b65097ac2df238a381fbf067511c575a7b18
 
 export const buildM3u8Url = (videoId: string): string => `https://img.coserslove.com/videos/${videoId}/${VIDEO_PATH_TOKEN}/master.m3u8`;
 
+/**
+ * Readers play a plain mp4 but will not play an HLS manifest. The site only serves HLS, so
+ * the render service remuxes each clip to mp4 on demand (codecs are copied, not re-encoded,
+ * and the result is cached), and this is the URL a feed should point at.
+ */
+export const buildMp4Url = (videoId: string): string => `${RENDER_SERVICE}/mp4?id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(RENDER_KEY)}`;
+
 /** The player config (m3u8 + poster) ships inside an `astro-island` props attribute. */
 export const parseVideoDetail = (html: string): VideoDetail => {
     const title = load(html)('title')
