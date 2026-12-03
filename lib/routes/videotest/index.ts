@@ -49,10 +49,13 @@ export const route: Route = {
 async function handler(_ctx: Context): Promise<Data> {
     const items: DataItem[] = [];
 
-    const push = (title: string, note: string, description: string, extra: Partial<DataItem> = {}) => {
+    // Every item must carry its own link: readers use it as the guid and collapse entries that
+    // share one, which would leave only a single variant visible. The `?fmt=N` suffix keeps
+    // them distinct while the target page stays the same clip.
+    const push = (index: number, title: string, note: string, description: string, extra: Partial<DataItem> = {}) => {
         items.push({
             title,
-            link: `https://coserslove.com/video/${SAMPLE_ID}`,
+            link: `https://coserslove.com/video/${SAMPLE_ID}?fmt=${index}`,
             description: `${description}<p><small>${note}</small></p>`,
             ...extra,
         });
@@ -60,6 +63,7 @@ async function handler(_ctx: Context): Promise<Data> {
 
     // 1. Raw HLS manifest as the player source.
     push(
+        1,
         '1. video src = m3u8（原始 HLS）',
         '浏览器需要 HLS 库才能播，多数阅读器不支持',
         `<video width="1280" height="720" controls="controls" poster="${POSTER}" src="${HLS}" style="${STYLE}"></video>`
@@ -67,6 +71,7 @@ async function handler(_ctx: Context): Promise<Data> {
 
     // 2. Remuxed mp4 with explicit size - the shape the coserslove route uses.
     push(
+        2,
         '2. video src = mp4 + width/height',
         '当前 coserslove 路由的写法',
         `<video width="1280" height="720" controls="controls" poster="${POSTER}" src="${MP4}" style="${STYLE}"></video>`
@@ -74,6 +79,7 @@ async function handler(_ctx: Context): Promise<Data> {
 
     // 3. Same mp4 but with no size attributes.
     push(
+        3,
         '3. video src = mp4，无 width/height',
         '看看尺寸属性是不是播放器渲染的必要条件',
         `<video controls="controls" poster="${POSTER}" src="${MP4}" style="${STYLE}"></video>`
@@ -81,6 +87,7 @@ async function handler(_ctx: Context): Promise<Data> {
 
     // 4. <source> child element instead of src on the tag.
     push(
+        4,
         '4. video + source 子标签',
         '部分阅读器只认 <source>',
         `<video width="1280" height="720" controls="controls" poster="${POSTER}" style="${STYLE}"><source src="${MP4}" type="video/mp4"><source src="${HLS}" type="application/vnd.apple.mpegurl"></video>`
@@ -88,6 +95,7 @@ async function handler(_ctx: Context): Promise<Data> {
 
     // 5. mp4 declared as the enclosure.
     push(
+        5,
         '5. enclosure = mp4（正文无 video）',
         '仅靠 RSS 媒体声明，看阅读器是否自己生成播放器',
         `<p><img src="${POSTER}" style="${STYLE}"></p>`,
@@ -96,6 +104,7 @@ async function handler(_ctx: Context): Promise<Data> {
 
     // 6. HLS declared as the enclosure (the shape that failed before).
     push(
+        6,
         '6. enclosure = m3u8',
         '早期写法，已知多数阅读器不认',
         `<p><img src="${POSTER}" style="${STYLE}"></p>`,
@@ -104,6 +113,7 @@ async function handler(_ctx: Context): Promise<Data> {
 
     // 7. media:content pointing at the mp4.
     push(
+        7,
         '7. media:content = mp4',
         'Yahoo Media RSS 声明，正文只有封面',
         `<p><img src="${POSTER}" style="${STYLE}"></p>`,
@@ -118,6 +128,7 @@ async function handler(_ctx: Context): Promise<Data> {
 
     // 8. Nothing but a link - the baseline.
     push(
+        8,
         '8. 纯链接（无媒体标签）',
         '对照组',
         `<p><img src="${POSTER}" style="${STYLE}"></p><p><a href="${MP4}">打开 mp4</a> · <a href="${HLS}">打开 m3u8</a></p>`
@@ -125,6 +136,7 @@ async function handler(_ctx: Context): Promise<Data> {
 
     // 9. <audio> with the mp4 - some readers treat audio differently from video.
     push(
+        9,
         '9. audio 标签 = mp4',
         '看阅读器是否走音频播放器路径',
         `<audio controls="controls" src="${MP4}"></audio>`
@@ -132,6 +144,7 @@ async function handler(_ctx: Context): Promise<Data> {
 
     // 10. An iframe to the original page, to see whether readers keep iframes at all.
     push(
+        10,
         '10. iframe 嵌入原页面',
         '多数阅读器会剥离 iframe',
         `<iframe src="https://coserslove.com/video/${SAMPLE_ID}" width="100%" height="480" style="border:0"></iframe>`
