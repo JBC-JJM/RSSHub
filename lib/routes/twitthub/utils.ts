@@ -157,7 +157,10 @@ export const isoDurationToClock = (iso: string): string | undefined => {
 export const toDataItem = (video: VideoItem): DataItem => {
     const title = video.title || (video.author ? `@${video.author} 的视频` : video.tweetId);
     const details = [video.author ? `@${video.author}` : '', video.durationText].filter(Boolean).join(' · ');
-    const player = `<video width="1280" height="720" controls="controls" poster="${video.thumbnail}" src="${toPlaybackUrl(video.tweetId)}"></video>`;
+    // width/height are what makes readers lay out a player at all, but the literal values
+    // would overflow a phone. The inline style caps the rendered box to the column width
+    // while keeping the attributes for detection and aspect ratio.
+    const player = `<video width="1280" height="720" controls="controls" poster="${video.thumbnail}" src="${toPlaybackUrl(video.tweetId)}" style="max-width:100%;height:auto;display:block"></video>`;
     const footer = `<p>${details ? `${details} · ` : ''}<a href="${video.link}">查看原页面</a></p>`;
 
     return {

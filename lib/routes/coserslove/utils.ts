@@ -50,6 +50,12 @@ const IMAGE_PROXY = 'https://images.weserv.nl/';
 export const toReadableImage = (url: string): string => (url ? `${IMAGE_PROXY}?url=${encodeURIComponent(url)}&output=jpg&w=800` : '');
 
 /**
+ * The same image as an `<img>` tag capped to the reading column. A bare 800px image overflows
+ * a phone screen; max-width keeps it inside the column on every reader.
+ */
+export const toImageTag = (url: string): string => (url ? `<img src="${toReadableImage(url)}" style="max-width:100%;height:auto;display:block">` : '');
+
+/**
  * Fetch a Cloudflare-protected page through the render service. The service only accepts
  * coserslove.com targets, so the caller cannot turn it into a general-purpose proxy.
  */
@@ -379,7 +385,7 @@ export const toDataItem = (album: AlbumSummary, pubDate?: Date): DataItem => {
     return {
         title: album.coser ? `${album.title} (@${album.coser})` : album.title,
         link: album.link,
-        description: cover ? `<img src="${cover}">` : album.title,
+        description: cover ? toImageTag(album.cover) : album.title,
         image: cover || undefined,
         enclosure_url: cover || undefined,
         enclosure_type: cover ? 'image/jpeg' : undefined,

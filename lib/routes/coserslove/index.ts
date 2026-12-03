@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
-import { baseUrl, collectAlbumPhotos, fetchAlbumPage, PAGE_SIZE, parseAlbumList, toDataItem, toReadableImage } from './utils';
+import { baseUrl, collectAlbumPhotos, fetchAlbumPage, PAGE_SIZE, parseAlbumList, toDataItem, toImageTag, toReadableImage } from './utils';
 
 const MAX_ITEMS = 50;
 // The site publishes 24 albums per page and stops after the second, so a full refresh is at
@@ -92,7 +92,8 @@ async function handler(ctx: Context): Promise<Data> {
                 continue;
             }
             const cover = toReadableImage(album.cover);
-            const gallery = photos.map((photo) => `<img src="${toReadableImage(photo)}">`).join('');
+            // Capped to the column so a gallery does not blow out a phone viewport.
+            const gallery = photos.map((photo) => toImageTag(photo)).join('');
             items.push({
                 title: album.coser ? `${album.title} (@${album.coser})` : album.title,
                 link: album.link,

@@ -107,10 +107,11 @@ async function handler(ctx: Context): Promise<Data> {
                 const title = [baseTitle, partLabel].filter(Boolean).join(' ');
                 const heading = parts.length > 1 ? `<p><strong>${partLabel}${duration ? ` (${duration})` : ''}</strong></p>` : '';
                 // Mirror the attribute shape a known-good feed uses for video that readers do
-                // render: explicit width/height and `controls`, no inline style. A reader
-                // decides how to lay the clip out from these, and an unsized, styled element
-                // is the kind it leaves collapsed.
-                const player = `<video width="1280" height="720" controls="controls" poster="${posterUrl}" src="${mp4}"></video>`;
+                // render: explicit width/height and `controls`. A reader decides how to lay
+                // the clip out from these, and an unsized element is the kind it leaves
+                // collapsed - but the literal 1280 would overflow a phone, so the inline style
+                // caps the box to the available width while keeping the aspect ratio.
+                const player = `<video width="1280" height="720" controls="controls" poster="${posterUrl}" src="${mp4}" style="max-width:100%;height:auto;display:block"></video>`;
                 const links = `<p><a href="${pageLink}">查看原页面</a>${parts.length > 1 ? ` · 共 ${parts.length} 集` : ''}</p>`;
 
                 items.push({
