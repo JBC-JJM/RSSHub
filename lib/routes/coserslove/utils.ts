@@ -144,7 +144,13 @@ export const parseVideoDetail = (html: string): VideoDetail => {
         .replace(/\s*-\s*Cosers爱\s*$/, '')
         .trim();
     const m3u8 = html.match(/https:\/\/img\.coserslove\.com\/videos\/[^\s"'<>&\\]+\.m3u8/)?.[0];
-    const poster = html.match(/poster="([^"]+)"/)?.[1];
+    // The poster lives in the player's props island, whose quotes arrive HTML-escaped, so try
+    // the escaped form first. og:image is an equivalent fallback; a bare `poster="…"` search is
+    // unhelpful because the injected ad players ship an empty poster attribute.
+    const poster =
+        html.match(/"poster":\[0,&quot;([^&]+)&quot;\]/)?.[1] ??
+        html.match(/"poster":\[0,"([^"]+)"\]/)?.[1] ??
+        html.match(/<meta property="og:image" content="([^"]+)"/)?.[1];
     // "视频 1/2" in the title tells how many clips this album has.
     const fraction = title.match(/视频\s*(\d+)\s*\/\s*(\d+)/);
     return {

@@ -82,9 +82,14 @@ async function handler(ctx: Context): Promise<Data> {
             // A page lists every part of the video; fall back to the current page if not.
             const parts = detail.parts.length > 0 ? detail.parts : [{ id: video.id }];
 
-            // The item title carries the clip name without the "视频 1/2" suffix, so a
-            // multi-part video reads as one entry with numbered players inside.
-            const title = detail.title.replace(/\s*-\s*视频\s*\d+\s*\/\s*\d+\s*$/, '').trim() || video.id;
+            // The item title carries the clip name without the "视频 1/2" suffix or the
+            // per-part "- N" marker, so a multi-part video reads as one entry with numbered
+            // players inside instead of looking like several unrelated clips.
+            const title = detail.title
+                .replace(/\s*-\s*视频\s*\d+\s*\/\s*\d+\s*$/, '')
+                .replace(/\s*-\s*\d+\s*$/, '')
+                .replace(/\s*-\s*Cosplay视频\s*$/, '')
+                .trim() || video.id;
 
             const players = parts
                 .map((part, index) => {
