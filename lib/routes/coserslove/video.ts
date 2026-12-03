@@ -46,6 +46,8 @@ const formatDuration = (seconds?: number): string => {
 
 async function handler(ctx: Context): Promise<Data> {
     const requested = Number(ctx.req.query('limit') ?? MAX_ITEMS) || MAX_ITEMS;
+    // `limit` counts feed entries, and a multi-part video produces one entry per part, so a
+    // few more source videos are visited than entries are returned.
     const limit = Math.min(requested, MAX_ITEMS);
 
     const listHtml = await renderViaService(`${baseUrl}/albums/with-video`);
@@ -82,42 +84,42 @@ async function handler(ctx: Context): Promise<Data> {
             // A page lists every part of the video; fall back to the current page if not.
             const parts = detail.parts.length > 0 ? detail.parts : [{ id: video.id }];
 
-            // The item title carries the clip name without the "视频 1/2" suffix or the
-            // per-part "- N" marker, so a multi-part video reads as one entry with numbered
-            // players inside instead of looking like several unrelated clips. Strip the type
-            // suffix first, otherwise the trailing part marker is not at the end yet.
-            const title =
+            // The shared clip name, without the "视频 1/2" suffix or the per-part "- N" marker.
+            // Strip the type suffix first, otherwise the trailing part marker is not at the end.
+            const baseTitle =
                 detail.title
                     .replace(/\s*-\s*视频\s*\d+\s*\/\s*\d+\s*$/, '')
                     .replace(/\s*-\s*Cosplay视频\s*$/, '')
                     .replace(/\s*-\s*\d+\s*$/, '')
                     .trim() || video.id;
 
-            const players = parts
-                .map((part, index) => {
-                    const stream = buildM3u8Url(part.id);
-                    const duration = formatDuration(part.durationSeconds);
-                    const label = parts.length > 1 ? `第 ${index + 1} 集${duration ? ` (${duration})` : ''}` : '';
-                    const videoTag = `<video controls poster="${posterUrl}" style="max-width:100%" src="${stream}"></video>`;
-                    const link = `<p><a href="${stream}">${label || '视频直链 (HLS)'}</a></p>`;
-                    return `<div style="margin-bottom:16px">${parts.length > 1 ? `<p><strong>${label}</strong></p>` : ''}${videoTag}${link}</div>`;
-                })
-                .join('');
+            // One item per part. Feed readers keep only the first media element in a
+            // description, so stacking every part's player into a single item silently lost
+            // all but part 1 - and the leftover link pointed at master.m3u8, which a browser
+            // cannot open. Separate items give every part its own player and its own page.
+            for (const [index, part] of parts.entries()) {
+                const stream = buildM3u8Url(part.id);
+                const pageLink = `${baseUrl}/video/${part.id}`;
+                const duration = formatDuration(part.durationSeconds);
+                const partLabel = parts.length > 1 ? `第 ${index + 1} 集` : '';
+                const title = [baseTitle, partLabel].filter(Boolean).join(' ');
+                const heading = parts.length > 1 ? `<p><strong>${partLabel}${duration ? ` (${duration})` : ''}</strong></p>` : '';
+                const player = `<video controls poster="${posterUrl}" style="max-width:100%" src="${stream}"></video>`;
+                const links = `<p><a href="${pageLink}">查看原页面</a>${parts.length > 1 ? ` · 共 ${parts.length} 集` : ''}</p>`;
 
-            const footer = `<p>共 ${parts.length} 集 · <a href="${video.link}">查看原页面</a></p>`;
-
-            items.push({
-                title,
-                link: video.link,
-                description: `${players}${footer}`,
-                image: posterUrl || undefined,
-                media: posterUrl
-                    ? {
-                          content: { url: posterUrl, type: 'image/jpeg', medium: 'image' },
-                          thumbnail: { url: posterUrl },
-                      }
-                    : undefined,
-            });
+                items.push({
+                    title,
+                    link: pageLink,
+                    description: `${heading}${player}${links}`,
+                    image: posterUrl || undefined,
+                    media: posterUrl
+                        ? {
+                              content: { url: posterUrl, type: 'image/jpeg', medium: 'image' },
+                              thumbnail: { url: posterUrl },
+                          }
+                        : undefined,
+                });
+            }
         }
     }
 
