@@ -140,7 +140,9 @@ async function handler(ctx: Context): Promise<Data> {
             })
         );
         for (const { album, photos, pubDate } of resolved) {
-            entries.push({ item: albumItem(album, photos), pubDate, fallback: entries.length });
+            // pubDate has to go on the item itself, not just the sort key, or readers show no
+            // date and the ordering looks arbitrary.
+            entries.push({ item: { ...albumItem(album, photos), pubDate }, pubDate, fallback: entries.length });
         }
     }
 
