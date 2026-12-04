@@ -19,8 +19,8 @@ const SAMPLE_ID = '2670e7c2-5ce6-5217-ae66-0fab8b39507b';
 const HLS = `https://img.coserslove.com/videos/${SAMPLE_ID}/ceb06b5e31bc0d1c57b65097ac2df238a381fbf067511c575a7b18431e7c43c7/master.m3u8`;
 const POSTER = 'https://images.weserv.nl/?url=https%3A%2F%2Fimg.coserslove.com%2Fpic%2Fe3f5c845-8b74-51b9-9b66-89df1fee500f%2Faeb601c5-34b0-5c9a-a468-2c06d7c5f78f%2Fmd.avif&output=jpg&w=800';
 
-const RENDER_SERVICE = 'https://3000-agrdo3niil5z6els4cr2psspcq.instabox.tech';
-const RENDER_KEY = 'csr_0d779862addacd058b82c80abd5e508a05522555cf1a3682';
+const RENDER_SERVICE = 'https://t-gkd36h98.go.altare.global';
+const RENDER_KEY = 'csr_1ba63d9d9c27c20c0385b4e2353d391780ece3100a8960d0';
 const MP4 = `${RENDER_SERVICE}/mp4/${SAMPLE_ID}.mp4?key=${encodeURIComponent(RENDER_KEY)}`;
 
 const STYLE = 'max-width:100%;height:auto;display:block';

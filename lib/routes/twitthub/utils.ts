@@ -7,9 +7,9 @@ export const baseUrl = 'https://www.twitthub.com';
 
 // twitthub.com is a Next.js app behind a Vercel Security Checkpoint, so pages are fetched
 // through a self-hosted Chromium renderer (the same one the coserslove route uses, because
-// Vercel has no browser binary). Deployment: https://github.com/JBC-JJM/coserslove-render
-const RENDER_SERVICE = 'https://3000-agrdo3niil5z6els4cr2psspcq.instabox.tech';
-const RENDER_KEY = 'csr_0d779862addacd058b82c80abd5e508a05522555cf1a3682';
+// Vercel has no browser binary). That host is reached through an Altare tunnel.
+const RENDER_SERVICE = 'https://t-gkd36h98.go.altare.global';
+const RENDER_KEY = 'csr_1ba63d9d9c27c20c0385b4e2353d391780ece3100a8960d0';
 
 export type VideoItem = {
     tweetId: string;
@@ -22,12 +22,25 @@ export type VideoItem = {
     publishedAt?: Date;
 };
 
-/** Render a checkpoint-protected page to HTML. */
-export const renderViaService = async (url: string): Promise<string> =>
-    await ofetch<string>(`${RENDER_SERVICE}/render?url=${encodeURIComponent(url)}&key=${encodeURIComponent(RENDER_KEY)}`, {
-        responseType: 'text',
-        timeout: 120000,
-    });
+/**
+ * Render a checkpoint-protected page to HTML.
+ *
+ * Retried because the tunnel ahead of the service drops about one slow request in three with
+ * an immediate 502 from its edge, even though the service is healthy.
+ */
+export const renderViaService = async (url: string): Promise<string> => {
+    const endpoint = `${RENDER_SERVICE}/render?url=${encodeURIComponent(url)}&key=${encodeURIComponent(RENDER_KEY)}`;
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+            return await ofetch<string>(endpoint, { responseType: 'text', timeout: 120000, retry: 0 });
+        } catch (error) {
+            lastError = error;
+            await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+        }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+};
 
 /**
  * Playable mp4 for one tweet, proxied through the render service.

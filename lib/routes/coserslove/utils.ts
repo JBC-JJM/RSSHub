@@ -25,10 +25,10 @@ const PHOTO_CACHE_SECONDS = 60 * 60 * 24;
 const BYPASS_PATH = '/sw.js';
 
 // A separate Linux host renders those challenged pages with a real Chromium, because Vercel
-// has no browser binary. Pulled from the deployment of
-// https://github.com/JBC-JJM/coserslove-render — update both values if it moves.
-const RENDER_SERVICE = 'https://3000-agrdo3niil5z6els4cr2psspcq.instabox.tech';
-const RENDER_KEY = 'csr_0d779862addacd058b82c80abd5e508a05522555cf1a3682';
+// has no browser binary. The host is a container with no public port, so it is reached through
+// an Altare tunnel; the address survives restarts of the tunnel. Update both values if it moves.
+const RENDER_SERVICE = 'https://t-gkd36h98.go.altare.global';
+const RENDER_KEY = 'csr_1ba63d9d9c27c20c0385b4e2353d391780ece3100a8960d0';
 
 export const PAGE_SIZE = 24;
 
@@ -57,15 +57,30 @@ export const toImageTag = (url: string): string => (url ? `<img src="${toReadabl
 
 /**
  * Fetch a Cloudflare-protected page through the render service. The service only accepts
- * coserslove.com targets, so the caller cannot turn it into a general-purpose proxy.
+ * allowlisted targets, so the caller cannot turn it into a general-purpose proxy.
+ *
+ * Retried because the tunnel in front of it drops roughly one slow request in three with an
+ * immediate 502 from the edge (the service itself is healthy). A retry costs a render but
+ * turns an intermittent failure into a working feed.
  */
 export const renderViaService = async (url: string): Promise<string> => {
     const endpoint = `${RENDER_SERVICE}/render?url=${encodeURIComponent(url)}&key=${encodeURIComponent(RENDER_KEY)}`;
-    return await ofetch<string>(endpoint, {
-        responseType: 'text',
-        // A render takes a few seconds; the service holds a warm Chromium.
-        timeout: 90000,
-    });
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+            return await ofetch<string>(endpoint, {
+                responseType: 'text',
+                // A render takes a few seconds; the service holds a warm Chromium.
+                timeout: 90000,
+                retry: 0,
+            });
+        } catch (error) {
+            lastError = error;
+            // Give the tunnel a moment to re-establish before trying again.
+            await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+        }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
 };
 
 /**
