@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
 
-import { baseUrl, parseDetail, parseListing, renderViaService, toDataItem } from './utils';
+import { baseUrl, getTwitterVideoUrl, parseListing, renderViaService, toDataItem } from './utils';
 
 const MAX_ITEMS = 20;
 
@@ -42,33 +42,29 @@ async function handler(ctx: Context): Promise<Data> {
     const listingHtml = await renderViaService(`${baseUrl}/`);
     const videos = parseListing(listingHtml).slice(0, limit);
 
-    // The listing carries title-less cards, so a detail render fills in the name and date.
-    // Renders are the expensive part; keep the pool small.
-    const CONCURRENCY = 3;
-    const items: DataItem[] = [];
-    for (let i = 0; i < videos.length; i += CONCURRENCY) {
-        const batch = videos.slice(i, i + CONCURRENCY);
-        const enriched = await Promise.all(
+    // Prefer Twitter's own mp4. It needs no cookie and no signature, and its CDN is much faster
+    // than relaying through the render host; only a tweet Twitter has dropped falls back to the
+    // relay. The lookup is cached per tweet, so this is one request the first time and free
+    // afterwards.
+    const PLAYBACK_CONCURRENCY = 4;
+    const resolved: { video: (typeof videos)[number]; twitterVideoUrl?: string }[] = [];
+    for (let i = 0; i < videos.length; i += PLAYBACK_CONCURRENCY) {
+        const batch = videos.slice(i, i + PLAYBACK_CONCURRENCY);
+        const out = await Promise.all(
             batch.map(async (video) => {
+                let twitterVideoUrl: string | undefined;
                 try {
-                    const html = await renderViaService(video.link);
-                    const detail = parseDetail(html);
-                    return {
-                        ...video,
-                        // The detail page's name is often a generic "@handle 的 Twitter 热门视频",
-                        // so the card's own tweet text wins when present.
-                        title: video.title || detail.title || '',
-                        publishedAt: detail.publishedAt,
-                        durationText: detail.durationText ?? video.durationText,
-                    };
+                    twitterVideoUrl = await getTwitterVideoUrl(video.tweetId);
                 } catch {
-                    // Keep the card as-is when its detail page will not render.
-                    return video;
+                    // Fall back to the relay.
                 }
+                return { video, twitterVideoUrl };
             })
         );
-        items.push(...enriched.map((video) => toDataItem(video)));
+        resolved.push(...out);
     }
+
+    const items: DataItem[] = resolved.map(({ video, twitterVideoUrl }) => toDataItem(video, twitterVideoUrl));
 
     return {
         title: 'TwittHub - 最新视频',

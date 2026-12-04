@@ -1,5 +1,6 @@
 import { load } from 'cheerio';
 
+import { config } from '@/config';
 import type { DataItem } from '@/types';
 import ofetch from '@/utils/ofetch';
 
@@ -87,13 +88,145 @@ export const renderViaService = async (url: string): Promise<string> => {
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
 };
 
+// ---------------------------------------------------------------------------
+// Twitter direct video
+//
+// twitthub is only an index: every card links to /v/<tweetId>, and the clip itself lives on
+// Twitter. Twitter publishes a plain mp4 on video.twimg.com that needs no cookie, no signed
+// token and no transcoding, and its CDN answers a range request in ~30ms. That is far better
+// than relaying bytes through the render host, which costs a browser session and gets rate
+// limited.
+//
+// The lookup is done once per tweet and cached, since a published tweet's media never changes.
+// If Twitter has dropped the tweet (Tombstone / BounceDeleted) the caller falls back to the
+// relay so the item still plays.
+// ---------------------------------------------------------------------------
+
+const TWITTER_BEARER = 'AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
+const TWITTER_QUERY_ID = '559hs_YZNV4IgA3Z6zIIuw';
+const TWITTER_VIDEO_CACHE_TTL = 7 * 24 * 60 * 60;
+const TWITTER_VIDEO_CACHE_KEY = (tweetId: string): string => `twitter:video:${tweetId}`;
+
+const TWITTER_TWEET_FEATURES = {
+    rweb_tipjar_consumption_enabled: true,
+    responsive_web_graphql_exclude_directive_enabled: true,
+    verified_phone_label_enabled: false,
+    creator_subscriptions_tweet_preview_api_enabled: true,
+    responsive_web_graphql_timeline_navigation_enabled: true,
+    responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
+    communities_web_enable_tweet_community_results_fetch: true,
+    c9s_tweet_anatomy_moderator_badge_enabled: true,
+    articles_preview_enabled: true,
+    responsive_web_edit_tweet_api_enabled: true,
+    graphql_is_translatable_rweb_tweet_is_translatable_enabled: true,
+    view_counts_everywhere_api_enabled: true,
+    longform_notetweets_consumption_enabled: true,
+    responsive_web_twitter_article_tweet_consumption_enabled: true,
+    tweet_awards_web_tipping_enabled: false,
+    creator_subscriptions_quote_tweet_preview_enabled: false,
+    freedom_of_speech_not_reach_fetch_enabled: true,
+    standardized_nudges_misinfo: true,
+    tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
+    rweb_video_timestamps_enabled: true,
+    longform_notetweets_rich_text_read_enabled: true,
+    longform_notetweets_inline_media_enabled: true,
+    responsive_web_enhance_cards_enabled: false,
+};
+
+/** Collect the highest-bitrate mp4 url from an arbitrary GraphQL payload. */
+const findBestVideo = (payload: unknown): string | undefined => {
+    let best: { url: string; bitrate: number } | undefined;
+    const walk = (node: unknown): void => {
+        if (!node || typeof node !== 'object') {
+            return;
+        }
+        if (Array.isArray(node)) {
+            node.forEach(walk);
+            return;
+        }
+        const record = node as Record<string, unknown>;
+        const media = (record.extended_entities as { media?: { video_info?: { variants?: { content_type?: string; bitrate?: number; url?: string }[] } }[] } | undefined)?.media;
+        if (Array.isArray(media)) {
+            for (const entry of media) {
+                for (const variant of entry.video_info?.variants ?? []) {
+                    if (variant.content_type === 'video/mp4' && variant.url && (variant.bitrate ?? 0) > (best?.bitrate ?? -1)) {
+                        best = { url: variant.url, bitrate: variant.bitrate ?? 0 };
+                    }
+                }
+            }
+        }
+        Object.values(record).forEach(walk);
+    };
+    walk(payload);
+    return best?.url;
+};
+
+/**
+ * The direct mp4 for a tweet, from Twitter's own API, or undefined when the tweet is gone.
+ *
+ * Uses the logged-in TweetDetail endpoint: the public syndication endpoint answers
+ * `TweetTombstone` for most of the tweets twitthub indexes, while an authenticated session
+ * still gets the media for many of them.
+ */
+export const getTwitterVideoUrl = async (tweetId: string): Promise<string | undefined> => {
+    const cacheKey = TWITTER_VIDEO_CACHE_KEY(tweetId);
+    const cached = await remoteCacheGet(cacheKey);
+    if (cached !== null) {
+        // An empty string is a deliberate cache entry: "Twitter has no video for this tweet".
+        return cached || undefined;
+    }
+
+    const token = config.twitter?.authToken?.split(',')[0]?.trim();
+    if (!token) {
+        return undefined;
+    }
+
+    const variables = {
+        focalTweetId: tweetId,
+        with_rux_injections: false,
+        rankingMode: 'Relevance',
+        includePromotedContent: false,
+        withCommunity: false,
+        withQuickPromoteEligibilityTweetFields: true,
+        withBirdwatchNotes: true,
+        withVoice: true,
+    };
+    // ct0 must match the session but is not otherwise validated; any 32-char value works.
+    const csrf = '0123456789abcdef0123456789abcdef';
+
+    try {
+        const payload = await ofetch<unknown>(
+            `https://x.com/i/api/graphql/${TWITTER_QUERY_ID}/TweetDetail?variables=${encodeURIComponent(JSON.stringify(variables))}&features=${encodeURIComponent(JSON.stringify(TWITTER_TWEET_FEATURES))}`,
+            {
+                headers: {
+                    authorization: `Bearer ${TWITTER_BEARER}`,
+                    'x-csrf-token': csrf,
+                    cookie: `auth_token=${token}; ct0=${csrf}`,
+                    'content-type': 'application/json',
+                    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                    'x-twitter-active-user': 'yes',
+                    'x-twitter-auth-type': 'OAuth2Session',
+                    'x-twitter-client-language': 'en',
+                },
+                timeout: 30000,
+                retry: 0,
+            }
+        );
+        const url = findBestVideo(payload);
+        await remoteCacheSet(cacheKey, url ?? '', TWITTER_VIDEO_CACHE_TTL);
+        return url;
+    } catch {
+        // Rate limits and transient failures are not cached, so the next refresh retries.
+        return undefined;
+    }
+};
+
 /**
  * Playable mp4 for one tweet, proxied through the render service.
  *
- * Unlike coserslove (whose HLS stream can be pointed at directly), twitthub gives no usable
- * direct url: `media.twitthub.com` mints a signed link from `POST /token` that only resolves
- * for the browser session that created it, and expires. A plain fetch with a valid token
- * still returns `invalid_media_token`, so the relay is the only way to expose the clip.
+ * Used only when Twitter will not hand over a direct url (its clip is gone and twitthub still
+ * holds a copy). `media.twitthub.com` mints a signed link from `POST /token` that resolves only
+ * for the browser session that created it, so the bytes have to be relayed.
  */
 export const toPlaybackUrl = (tweetId: string): string => `${RENDER_SERVICE}/th/${tweetId}.mp4?key=${encodeURIComponent(RENDER_KEY)}`;
 
@@ -209,24 +342,21 @@ export const isoDurationToClock = (iso: string): string | undefined => {
 };
 
 /**
- * Build the feed item. The player is a plain `<video>` pointing at the proxied mp4 - readers
- * such as Inoreader ignore an HLS manifest but do render an mp4 with an explicit size.
+ * Build the feed item. The player points at Twitter's own mp4 when the tweet still exists
+ * there - that url needs no cookie, no signature and no transcoding, and its CDN is far faster
+ * than relaying bytes through this project's server. When Twitter has dropped the tweet, the
+ * relayed copy is used so the item still plays.
  */
-export const toDataItem = (video: VideoItem): DataItem => {
+export const toDataItem = (video: VideoItem, twitterVideoUrl?: string): DataItem => {
     const title = video.title || (video.author ? `@${video.author} 的视频` : video.tweetId);
     const details = [video.author ? `@${video.author}` : '', video.durationText].filter(Boolean).join(' · ');
     // width/height are what makes readers lay out a player at all, but the literal values
     // would overflow a phone. The inline style caps the rendered box to the column width
     // while keeping the attributes for detection and aspect ratio.
-    const playback = toPlaybackUrl(video.tweetId);
+    const playback = twitterVideoUrl || toPlaybackUrl(video.tweetId);
     const player = `<video width="1280" height="720" controls="controls" poster="${video.thumbnail}" src="${playback}" style="max-width:100%;height:auto;display:block"></video>`;
-    // The origin has no permanent direct URL to hand out: media.twitthub.com issues a signed
-    // link per session from POST /token, and that link only works while the session that
-    // minted it is alive. So "original video" here is the freshly-remuxed mp4 this service
-    // relays - the exact file the player uses, openable on its own in a browser.
-    const links =
-        `<p><a href="${playback}">原视频（mp4 直链）</a>` +
-        ` · <a href="${video.link}">查看原页面</a></p>`;
+    const source = twitterVideoUrl ? '原视频（Twitter 直链）' : '视频（中转）';
+    const links = `<p><a href="${playback}">${source}</a> · <a href="${video.link}">查看原页面</a></p>`;
     const footer = `<p>${details}</p>`;
 
     return {
