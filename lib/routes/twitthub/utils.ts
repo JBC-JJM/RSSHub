@@ -176,7 +176,8 @@ export const getTwitterVideoUrl = async (tweetId: string): Promise<string | unde
         return cached || undefined;
     }
 
-    const token = config.twitter?.authToken?.split(',')[0]?.trim();
+    // config.twitter.authToken is an array (comma-separated in the env), so take the first.
+    const token = config.twitter?.authToken?.[0]?.trim();
     if (!token) {
         return undefined;
     }
