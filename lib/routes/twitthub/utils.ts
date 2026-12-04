@@ -32,10 +32,10 @@ export const renderViaService = async (url: string): Promise<string> =>
 /**
  * Playable mp4 for one tweet, proxied through the render service.
  *
- * The origin serves video from `media.twitthub.com`, where a signed url is handed out by
- * `POST /token` and is only accepted from the browser session that minted it - a plain fetch
- * with the token still gets `invalid_media_token`. The render service keeps that session and
- * relays the bytes, so this URL behaves like an ordinary mp4 with Range support.
+ * Unlike coserslove (whose HLS stream can be pointed at directly), twitthub gives no usable
+ * direct url: `media.twitthub.com` mints a signed link from `POST /token` that only resolves
+ * for the browser session that created it, and expires. A plain fetch with a valid token
+ * still returns `invalid_media_token`, so the relay is the only way to expose the clip.
  */
 export const toPlaybackUrl = (tweetId: string): string => `${RENDER_SERVICE}/th/${tweetId}.mp4?key=${encodeURIComponent(RENDER_KEY)}`;
 
