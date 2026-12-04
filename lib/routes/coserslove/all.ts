@@ -18,7 +18,10 @@ import {
     toReadableImage,
 } from './utils';
 
-const MAX_ITEMS = 50;
+// Albums (48) and videos (24) together are 72 items; a multi-part video adds more on top.
+// The default must not cut that in half, or the oldest albums silently vanish from the feed.
+const DEFAULT_LIMIT = 72;
+const MAX_ITEMS = 120;
 const MAX_DETAIL_ITEMS = 48;
 const CONCURRENCY = 8;
 
@@ -106,7 +109,7 @@ const videoItems = (video: { id: string; link: string }, detail: ReturnType<type
 };
 
 async function handler(ctx: Context): Promise<Data> {
-    const requested = Number(ctx.req.query('limit') ?? MAX_ITEMS) || MAX_ITEMS;
+    const requested = Number(ctx.req.query('limit') ?? DEFAULT_LIMIT) || DEFAULT_LIMIT;
     const limit = Math.min(requested, MAX_ITEMS);
     const entries: Entry[] = [];
 
