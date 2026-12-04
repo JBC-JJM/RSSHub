@@ -274,10 +274,36 @@ export const parseVideoParts = (html: string): { id: string; durationSeconds?: n
     return parts;
 };
 
-/** Photo count for an album, taken from the download button label ("… • 148张图片"). */
+/** Collect photo count for an album, taken from the download button label ("… • 148张图片"). */
 export const parsePhotoCount = (html: string): number | undefined => {
     const m = html.match(/(\d+)\s*张图片/);
     return m ? Number(m[1]) : undefined;
+};
+
+/**
+ * Publish time from the page's schema.org block. Albums expose `datePublished`, videos
+ * `uploadDate`; both are ISO 8601. Listing pages carry neither, so this is read from the
+ * detail page and cached alongside the scraped content.
+ */
+export const parsePublishDate = (html: string): Date | undefined => {
+    const raw = html.match(/"(?:datePublished|uploadDate)":"([^"]+)"/)?.[1];
+    if (!raw) {
+        return undefined;
+    }
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+};
+
+/** Keys for the cached publish times, shared by the feed routes and the cache warmer. */
+export const publishDateKey = (kind: 'album' | 'video', id: string): string => `coserslove:date:${kind}:${id}`;
+
+export const getPublishDate = async (kind: 'album' | 'video', id: string): Promise<Date | undefined> => {
+    const raw = await remoteCacheGet(publishDateKey(kind, id));
+    if (!raw) {
+        return undefined;
+    }
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? undefined : parsed;
 };
 
 /**
@@ -341,7 +367,7 @@ const releaseRenderSlot = (): void => {
 };
 
 /** Render one page, respecting the global in-flight cap. */
-const renderThrottled = async (url: string): Promise<string> => {
+export const renderThrottled = async (url: string): Promise<string> => {
     await acquireRenderSlot();
     try {
         return await renderViaService(url);
