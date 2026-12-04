@@ -55,25 +55,48 @@ export const toReadableImage = (url: string): string => (url ? `${IMAGE_PROXY}?u
  */
 export const toImageTag = (url: string): string => (url ? `<img src="${toReadableImage(url)}" style="max-width:100%;height:auto;display:block">` : '');
 
+// Rendered pages are cached on the render host. A feed refresh otherwise re-renders every
+// detail page it lists - 40+ renders for the video route - which is both slow (the host allows
+// three concurrent renders) and pointless, because a published page barely changes.
+//
+// Detail pages are kept longer than listings: a listing can gain a new item at any time, while
+// anything already published is fixed.
+const HTML_CACHE_LISTING_TTL = 30 * 60;
+const HTML_CACHE_DETAIL_TTL = 6 * 60 * 60;
+const htmlCacheTtl = (url: string): number => (/\/albums\/with-video|\/sw\.js|\/$/.test(url) ? HTML_CACHE_LISTING_TTL : HTML_CACHE_DETAIL_TTL);
+
+const htmlCacheKey = (url: string): string => `render:html:${url}`;
+
 /**
  * Fetch a Cloudflare-protected page through the render service. The service only accepts
  * allowlisted targets, so the caller cannot turn it into a general-purpose proxy.
  *
- * Retried because the tunnel in front of it drops roughly one slow request in three with an
- * immediate 502 from the edge (the service itself is healthy). A retry costs a render but
- * turns an intermittent failure into a working feed.
+ * Reads the rendered page from the host's persistent cache first, and retries on failure
+ * because the tunnel in front of it drops roughly one slow request in three with an immediate
+ * 502 from its edge while the service itself stays healthy.
  */
 export const renderViaService = async (url: string): Promise<string> => {
+    const cacheKey = htmlCacheKey(url);
+    const cached = await remoteCacheGet(cacheKey);
+    if (cached) {
+        return cached;
+    }
+
     const endpoint = `${RENDER_SERVICE}/render?url=${encodeURIComponent(url)}&key=${encodeURIComponent(RENDER_KEY)}`;
     let lastError: unknown;
     for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-            return await ofetch<string>(endpoint, {
+            const html = await ofetch<string>(endpoint, {
                 responseType: 'text',
                 // A render takes a few seconds; the service holds a warm Chromium.
                 timeout: 90000,
                 retry: 0,
             });
+            // Only store a real page: a challenge shell would then be served for the whole TTL.
+            if (html && html.length > 5000 && !/Just a moment|Security Checkpoint/i.test(html.slice(0, 2000))) {
+                await remoteCacheSet(cacheKey, html, htmlCacheTtl(url));
+            }
+            return html;
         } catch (error) {
             lastError = error;
             // Give the tunnel a moment to re-establish before trying again.

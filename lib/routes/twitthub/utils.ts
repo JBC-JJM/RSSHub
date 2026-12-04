@@ -11,6 +11,32 @@ export const baseUrl = 'https://www.twitthub.com';
 const RENDER_SERVICE = 'https://t-gkd36h98.go.altare.global';
 const RENDER_KEY = 'csr_1ba63d9d9c27c20c0385b4e2353d391780ece3100a8960d0';
 
+/** Read/write the render host's persistent cache. Failures never fail the request. */
+const remoteCacheGet = async (key: string): Promise<string | null> => {
+    try {
+        const res = await ofetch<{ hit: boolean; value?: string }>(
+            `${RENDER_SERVICE}/cache?k=${encodeURIComponent(key)}&key=${encodeURIComponent(RENDER_KEY)}`,
+            { timeout: 15000, ignoreResponseError: true }
+        );
+        return res?.hit && typeof res.value === 'string' ? res.value : null;
+    } catch {
+        return null;
+    }
+};
+
+const remoteCacheSet = async (key: string, value: string, ttlSeconds: number): Promise<void> => {
+    try {
+        await ofetch(`${RENDER_SERVICE}/cache?k=${encodeURIComponent(key)}&key=${encodeURIComponent(RENDER_KEY)}`, {
+            method: 'PUT',
+            body: { value, ttl: ttlSeconds },
+            timeout: 15000,
+            ignoreResponseError: true,
+        });
+    } catch {
+        // A cache write failure must never fail the feed.
+    }
+};
+
 export type VideoItem = {
     tweetId: string;
     /** Path on twitthub, `/v/<tweetId>`. */
@@ -25,15 +51,34 @@ export type VideoItem = {
 /**
  * Render a checkpoint-protected page to HTML.
  *
+ * Cached on the render host: a refresh lists 20 videos and each detail render is a browser
+ * round trip, so re-rendering the whole set per refresh is both slow and wasteful. The listing
+ * expires sooner than a detail page, which is fixed once published.
+ *
  * Retried because the tunnel ahead of the service drops about one slow request in three with
  * an immediate 502 from its edge, even though the service is healthy.
  */
+const HTML_LISTING_TTL = 30 * 60;
+const HTML_DETAIL_TTL = 6 * 60 * 60;
+
 export const renderViaService = async (url: string): Promise<string> => {
+    const isListing = /\/$/.test(new URL(url).pathname);
+    const cacheKey = `render:html:${url}`;
+
+    const cached = await remoteCacheGet(cacheKey);
+    if (cached) {
+        return cached;
+    }
+
     const endpoint = `${RENDER_SERVICE}/render?url=${encodeURIComponent(url)}&key=${encodeURIComponent(RENDER_KEY)}`;
     let lastError: unknown;
     for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-            return await ofetch<string>(endpoint, { responseType: 'text', timeout: 120000, retry: 0 });
+            const html = await ofetch<string>(endpoint, { responseType: 'text', timeout: 120000, retry: 0 });
+            if (html && html.length > 5000 && !/Just a moment|Security Checkpoint/i.test(html.slice(0, 2000))) {
+                await remoteCacheSet(cacheKey, html, isListing ? HTML_LISTING_TTL : HTML_DETAIL_TTL);
+            }
+            return html;
         } catch (error) {
             lastError = error;
             await new Promise((resolve) => setTimeout(resolve, 400 * attempt));

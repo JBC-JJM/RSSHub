@@ -53,10 +53,10 @@ async function handler(ctx: Context): Promise<Data> {
     const listHtml = await renderViaService(`${baseUrl}/albums/with-video`);
     const videos = parseVideoList(listHtml).slice(0, limit);
 
-    // Each detail page is a separate render. Serial execution would exceed the serverless
-    // timeout, so run a small pool; the service tolerates a few concurrent tabs.
+    // Each detail page is a separate render. The render host allows three at once, so a wider
+    // pool here would only queue.
     const items: DataItem[] = [];
-    const CONCURRENCY = 4;
+    const CONCURRENCY = 2;
     for (let i = 0; i < videos.length; i += CONCURRENCY) {
         const batch = videos.slice(i, i + CONCURRENCY);
         const parsed = await Promise.all(

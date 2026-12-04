@@ -68,9 +68,9 @@ async function handler(ctx: Context): Promise<Data> {
     // Every album carries its own photos, so the feed is useful on its own: readers only ever
     // fetch the URL they were given and will not follow a second "detail" pass.
 
-    // How many albums are prepared at once. This is not the throughput limit: the real cap is
-    // MAX_INFLIGHT_RENDERS inside the walker, so a larger number here just keeps the queue fed.
-    const CONCURRENCY = 8;
+    // The render host serves at most 3 renders at once and lives in a container with a 512
+    // process cap, so a wider pool here only queues work that cannot start.
+    const CONCURRENCY = 2;
     const items: DataItem[] = [];
     for (let i = 0; i < selected.length; i += CONCURRENCY) {
         const batch = selected.slice(i, i + CONCURRENCY);

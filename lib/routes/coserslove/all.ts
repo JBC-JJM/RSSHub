@@ -23,7 +23,9 @@ import {
 const DEFAULT_LIMIT = 72;
 const MAX_ITEMS = 120;
 const MAX_DETAIL_ITEMS = 48;
-const CONCURRENCY = 8;
+// The render host caps concurrent renders at 3 and runs in a container with a 512 process
+// limit, so asking for more than a couple in parallel only makes everything slower.
+const CONCURRENCY = 2;
 
 export const route: Route = {
     path: '/all',
