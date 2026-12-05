@@ -74,15 +74,28 @@ const htmlCacheKey = (url: string): string => `render:html:${url}`;
  * Fetch a Cloudflare-protected page through the render service. The service only accepts
  * allowlisted targets, so the caller cannot turn it into a general-purpose proxy.
  *
- * Reads the rendered page from the host's persistent cache first, and retries on failure
- * because the tunnel in front of it drops roughly one slow request in three with an immediate
- * 502 from its edge while the service itself stays healthy.
+ * Reads the rendered page from the shared cache first, and retries on failure because the host
+ * that does the rendering sits behind a network hop that drops the occasional slow request.
+ *
+ * Failures are counted: after three in a row the renderer is considered down and calls fail
+ * immediately for a few minutes. Without that, a dead host costs every feed refresh the full
+ * retry budget (3 attempts x 90s) before the route can fall back to cached links.
  */
+const RENDER_BREAKER_THRESHOLD = 3;
+const RENDER_BREAKER_COOLDOWN_MS = 3 * 60 * 1000;
+
+let renderFailures = 0;
+let renderBlockedUntil = 0;
+
 export const renderViaService = async (url: string): Promise<string> => {
     const cacheKey = htmlCacheKey(url);
     const cached = await remoteCacheGet(cacheKey);
     if (cached) {
         return cached;
+    }
+
+    if (Date.now() < renderBlockedUntil) {
+        throw new Error('render service is unavailable, serving cached data only');
     }
 
     const endpoint = `${RENDER_SERVICE}/render?url=${encodeURIComponent(url)}&key=${encodeURIComponent(RENDER_KEY)}`;
@@ -99,12 +112,20 @@ export const renderViaService = async (url: string): Promise<string> => {
             if (html && html.length > 5000 && !/Just a moment|Security Checkpoint/i.test(html.slice(0, 2000))) {
                 await remoteCacheSet(cacheKey, html, htmlCacheTtl(url));
             }
+            renderFailures = 0;
+            renderBlockedUntil = 0;
             return html;
         } catch (error) {
             lastError = error;
-            // Give the tunnel a moment to re-establish before trying again.
+            // Give the link a moment to recover before trying again.
             await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
         }
+    }
+
+    renderFailures++;
+    if (renderFailures >= RENDER_BREAKER_THRESHOLD) {
+        renderBlockedUntil = Date.now() + RENDER_BREAKER_COOLDOWN_MS;
+        renderFailures = 0;
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
 };

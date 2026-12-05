@@ -75,11 +75,19 @@ export type VideoItem = {
  * round trip, so re-rendering the whole set per refresh is both slow and wasteful. The listing
  * expires sooner than a detail page, which is fixed once published.
  *
- * Retried because the tunnel ahead of the service drops about one slow request in three with
- * an immediate 502 from its edge, even though the service is healthy.
+ * Retried because the link to the renderer occasionally drops a slow request.
+ *
+ * Failures are counted: three in a row mean the renderer is down, and further calls fail
+ * immediately for a few minutes instead of spending the whole retry budget per refresh.
  */
 const HTML_LISTING_TTL = 30 * 60;
 const HTML_DETAIL_TTL = 6 * 60 * 60;
+
+const BREAKER_THRESHOLD = 3;
+const BREAKER_COOLDOWN_MS = 3 * 60 * 1000;
+
+let renderFailures = 0;
+let renderBlockedUntil = 0;
 
 export const renderViaService = async (url: string): Promise<string> => {
     const isListing = /\/$/.test(new URL(url).pathname);
@@ -90,6 +98,10 @@ export const renderViaService = async (url: string): Promise<string> => {
         return cached;
     }
 
+    if (Date.now() < renderBlockedUntil) {
+        throw new Error('render service is unavailable, serving cached data only');
+    }
+
     const endpoint = `${RENDER_SERVICE}/render?url=${encodeURIComponent(url)}&key=${encodeURIComponent(RENDER_KEY)}`;
     let lastError: unknown;
     for (let attempt = 1; attempt <= 3; attempt++) {
@@ -98,11 +110,18 @@ export const renderViaService = async (url: string): Promise<string> => {
             if (html && html.length > 5000 && !/Just a moment|Security Checkpoint/i.test(html.slice(0, 2000))) {
                 await remoteCacheSet(cacheKey, html, isListing ? HTML_LISTING_TTL : HTML_DETAIL_TTL);
             }
+            renderFailures = 0;
+            renderBlockedUntil = 0;
             return html;
         } catch (error) {
             lastError = error;
             await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
         }
+    }
+    renderFailures++;
+    if (renderFailures >= BREAKER_THRESHOLD) {
+        renderBlockedUntil = Date.now() + BREAKER_COOLDOWN_MS;
+        renderFailures = 0;
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
 };
