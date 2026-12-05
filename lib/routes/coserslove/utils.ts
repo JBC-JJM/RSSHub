@@ -64,8 +64,11 @@ export const toImageTag = (url: string): string => (url ? `<img src="${toReadabl
 //
 // Detail pages are kept longer than listings: a listing can gain a new item at any time, while
 // anything already published is fixed.
-const HTML_CACHE_LISTING_TTL = 30 * 60;
-const HTML_CACHE_DETAIL_TTL = 6 * 60 * 60;
+// The render host is a free box that naps when idle, and a short listing TTL would take the
+// whole feed down with it. A few hours of staleness beats an empty feed, and the warmer
+// refreshes these whenever the host is awake.
+const HTML_CACHE_LISTING_TTL = 3 * 60 * 60;
+const HTML_CACHE_DETAIL_TTL = 24 * 60 * 60;
 const htmlCacheTtl = (url: string): number => (/\/albums\/with-video|\/sw\.js|\/$/.test(url) ? HTML_CACHE_LISTING_TTL : HTML_CACHE_DETAIL_TTL);
 
 const htmlCacheKey = (url: string): string => `render:html:${url}`;

@@ -80,8 +80,8 @@ export type VideoItem = {
  * Failures are counted: three in a row mean the renderer is down, and further calls fail
  * immediately for a few minutes instead of spending the whole retry budget per refresh.
  */
-const HTML_LISTING_TTL = 30 * 60;
-const HTML_DETAIL_TTL = 6 * 60 * 60;
+const HTML_LISTING_TTL = 3 * 60 * 60;
+const HTML_DETAIL_TTL = 24 * 60 * 60;
 
 const BREAKER_THRESHOLD = 3;
 const BREAKER_COOLDOWN_MS = 3 * 60 * 1000;
