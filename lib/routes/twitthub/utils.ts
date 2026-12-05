@@ -3,6 +3,7 @@ import Redis from 'ioredis';
 
 import { config } from '@/config';
 import type { DataItem } from '@/types';
+import logger from '@/utils/logger';
 import ofetch from '@/utils/ofetch';
 
 export const baseUrl = 'https://www.twitthub.com';
@@ -15,12 +16,28 @@ const RENDER_KEY = 'csr_1ba63d9d9c27c20c0385b4e2353d391780ece3100a8960d0';
 
 // Shared cache, same Redis the coserslove route uses: reading through the tunnel costs seconds
 // per key, while Redis answers in milliseconds.
-const redis = new Redis(config.redis?.url ?? '', {
-    maxRetriesPerRequest: 2,
-    connectTimeout: 10000,
-});
+const redisUrl = config.redis?.url ?? '';
+const redis = redisUrl
+    ? new Redis(redisUrl, {
+          maxRetriesPerRequest: 2,
+          connectTimeout: 10000,
+      })
+    : null;
+
+if (redis) {
+    // An unhandled ioredis error event floods the log on every reconnect attempt. A cache
+    // outage should degrade to a cache miss, not spam.
+    redis.on('error', () => {});
+} else {
+    // Vercel's build step imports this module without runtime-only secrets. Without the guard
+    // ioredis would fall back to 127.0.0.1:6379 and log ECONNREFUSED for the whole build.
+    logger.warn('Twitthub route: REDIS_URL is not set, the shared cache is disabled.');
+}
 
 const remoteCacheGet = async (key: string): Promise<string | null> => {
+    if (!redis) {
+        return null;
+    }
     try {
         const value = await redis.get(key);
         return typeof value === 'string' && value ? value : null;
@@ -30,6 +47,9 @@ const remoteCacheGet = async (key: string): Promise<string | null> => {
 };
 
 const remoteCacheSet = async (key: string, value: string, ttlSeconds: number): Promise<void> => {
+    if (!redis) {
+        return;
+    }
     try {
         await redis.set(key, value, 'EX', Math.max(1, Math.floor(ttlSeconds)));
     } catch {
@@ -185,7 +205,7 @@ export const getTwitterVideoUrls = async (tweetIds: string[]): Promise<Map<strin
 
     let values: (string | null)[] = [];
     try {
-        values = await redis.mget(tweetIds.map((tweetId) => TWITTER_VIDEO_CACHE_KEY(tweetId)));
+        values = redis ? await redis.mget(tweetIds.map((tweetId) => TWITTER_VIDEO_CACHE_KEY(tweetId))) : [];
     } catch {
         // A cache failure only costs a lookup, never the feed.
     }

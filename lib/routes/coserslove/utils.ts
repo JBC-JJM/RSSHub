@@ -4,6 +4,7 @@ import Redis from 'ioredis';
 import { config } from '@/config';
 import type { DataItem } from '@/types';
 import cache from '@/utils/cache';
+import logger from '@/utils/logger';
 import ofetch from '@/utils/ofetch';
 
 export const baseUrl = 'https://coserslove.com';
@@ -118,12 +119,26 @@ export const renderViaService = async (url: string): Promise<string> => {
  *
  * The scraper on the VPS writes the same keys, so whichever side ran last, the data is shared.
  */
-const redis = new Redis(config.redis?.url ?? '', {
-    // Vercel functions are short-lived; a hung connection must not hold a request open.
-    maxRetriesPerRequest: 2,
-    connectTimeout: 10000,
-    lazyConnect: false,
-});
+const redisUrl = config.redis?.url ?? '';
+const redis = redisUrl
+    ? new Redis(redisUrl, {
+          // Vercel functions are short-lived; a hung connection must not hold a request open.
+          maxRetriesPerRequest: 2,
+          connectTimeout: 10000,
+          lazyConnect: false,
+      })
+    : null;
+
+if (redis) {
+    // ioredis reports every failed reconnect as an *unhandled* error event, which floods the
+    // log (and the build log, where REDIS_URL is not exposed). A cache outage should degrade to
+    // a cache miss, so swallow the event and let the try/catch below do the work.
+    redis.on('error', () => {});
+} else {
+    // The build step imports every route module, and REDIS_URL is a runtime-only secret there.
+    // Without this guard ioredis would fall back to 127.0.0.1:6379 and log ECONNREFUSED forever.
+    logger.warn('Coserslove routes: REDIS_URL is not set, the shared cache is disabled.');
+}
 
 export const remoteCacheGet = async (key: string): Promise<string | null> => {
     const values = await remoteCacheGetMany([key]);
@@ -133,7 +148,7 @@ export const remoteCacheGet = async (key: string): Promise<string | null> => {
 /** Read many keys in one MGET, so the cost does not grow with the number of albums. */
 export const remoteCacheGetMany = async (keys: string[]): Promise<Map<string, string>> => {
     const out = new Map<string, string>();
-    if (keys.length === 0) {
+    if (!redis || keys.length === 0) {
         return out;
     }
     try {
@@ -151,6 +166,9 @@ export const remoteCacheGetMany = async (keys: string[]): Promise<Map<string, st
 };
 
 export const remoteCacheSet = async (key: string, value: string, ttlSeconds: number): Promise<void> => {
+    if (!redis) {
+        return;
+    }
     try {
         await redis.set(key, value, 'EX', Math.max(1, Math.floor(ttlSeconds)));
     } catch {
@@ -160,6 +178,9 @@ export const remoteCacheSet = async (key: string, value: string, ttlSeconds: num
 
 /** Delete keys, used when a stored value turns out to be unusable. */
 export const remoteCacheDel = async (key: string): Promise<void> => {
+    if (!redis) {
+        return;
+    }
     try {
         await redis.del(key);
     } catch {}
