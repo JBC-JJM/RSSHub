@@ -69,7 +69,7 @@ export const toImageTag = (url: string): string => (url ? `<img src="${toReadabl
 // refreshes these whenever the host is awake.
 const HTML_CACHE_LISTING_TTL = 3 * 60 * 60;
 const HTML_CACHE_DETAIL_TTL = 24 * 60 * 60;
-const htmlCacheTtl = (url: string): number => (/\/albums\/with-video|\/sw\.js|\/$/.test(url) ? HTML_CACHE_LISTING_TTL : HTML_CACHE_DETAIL_TTL);
+const htmlCacheTtl = (url: string): number => (/\/albums$|\/albums\/with-video|\/sw\.js|\/$/.test(url) ? HTML_CACHE_LISTING_TTL : HTML_CACHE_DETAIL_TTL);
 
 const htmlCacheKey = (url: string): string => `render:html:${url}`;
 
@@ -224,11 +224,24 @@ export const remoteCacheGetJson = async <T>(key: string): Promise<T | null> => {
 };
 
 /**
- * Fetch the album listing for one page through the Cloudflare-bypassing static path.
- * Page 1 needs no query; later pages append `?page=N`.
+ * Album listings, newest first.
+ *
+ * The home page (`/sw.js`) is a popularity ranking, not a chronology, so albums published
+ * yesterday could be absent from it entirely. `/albums` is the site's newest-first listing; it
+ * needs the renderer (it is challenged), carries 24 items and shows no pagination, so the
+ * remaining items come from the home listing to fill the feed.
+ *
+ * Page 1 = `/albums` via renderer; page 2+ = the home listing via the plain-HTTP bypass.
  */
 export const fetchAlbumPage = async (page: number): Promise<string> => {
-    const url = page <= 1 ? `${baseUrl}${BYPASS_PATH}` : `${baseUrl}${BYPASS_PATH}?page=${page}`;
+    if (page <= 1) {
+        try {
+            return await renderViaService(`${baseUrl}/albums`);
+        } catch {
+            // A sleeping renderer falls through to the home listing below.
+        }
+    }
+    const url = `${baseUrl}${BYPASS_PATH}${page <= 1 ? '' : `?page=${page}`}`;
     return await ofetch<string>(url, {
         responseType: 'text',
         headers: {
