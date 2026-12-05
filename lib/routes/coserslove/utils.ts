@@ -115,15 +115,39 @@ export const renderViaService = async (url: string): Promise<string> => {
  * stays up.
  */
 export const remoteCacheGet = async (key: string): Promise<string | null> => {
-    try {
-        const res = await ofetch<{ hit: boolean; value?: string }>(
-            `${RENDER_SERVICE}/cache?k=${encodeURIComponent(key)}&key=${encodeURIComponent(RENDER_KEY)}`,
-            { timeout: 15000, ignoreResponseError: true }
-        );
-        return res?.hit && typeof res.value === 'string' ? res.value : null;
-    } catch {
-        return null;
+    const values = await remoteCacheGetMany([key]);
+    return values.get(key) ?? null;
+};
+
+/**
+ * Read many keys in one round trip.
+ *
+ * Each individual /cache call costs 1.5-3.5s over the public internet to this host, because it
+ * sits behind a tunnel. A 48-album feed was therefore spending 70-170s on cache reads alone and
+ * overrunning the reader's timeout. Reading in one request makes the cost independent of how
+ * many keys are needed.
+ */
+export const remoteCacheGetMany = async (keys: string[]): Promise<Map<string, string>> => {
+    const out = new Map<string, string>();
+    if (keys.length === 0) {
+        return out;
     }
+
+    const query = keys.map((key) => `k=${encodeURIComponent(key)}`).join('&');
+    try {
+        const res = await ofetch<{ hit: boolean; values?: Record<string, string> }>(
+            `${RENDER_SERVICE}/cache-batch?${query}&key=${encodeURIComponent(RENDER_KEY)}`,
+            { timeout: 20000, ignoreResponseError: true }
+        );
+        for (const [key, value] of Object.entries(res?.values ?? {})) {
+            if (typeof value === 'string') {
+                out.set(key, value);
+            }
+        }
+    } catch {
+        // On failure the caller simply treats everything as a miss and rebuilds.
+    }
+    return out;
 };
 
 export const remoteCacheSet = async (key: string, value: string, ttlSeconds: number): Promise<void> => {

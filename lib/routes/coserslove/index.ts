@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
-import { baseUrl, collectAlbumPhotos, fetchAlbumPage, PAGE_SIZE, parseAlbumList, toDataItem, toImageTag, toReadableImage } from './utils';
+import { baseUrl, collectAlbumPhotos, fetchAlbumPage, PAGE_SIZE, parseAlbumList, remoteCacheGetMany, toDataItem, toImageTag, toReadableImage } from './utils';
 
 const MAX_ITEMS = 50;
 // The site publishes 24 albums per page and stops after the second, so a full refresh is at
@@ -68,12 +68,31 @@ async function handler(ctx: Context): Promise<Data> {
     // Every album carries its own photos, so the feed is useful on its own: readers only ever
     // fetch the URL they were given and will not follow a second "detail" pass.
 
+    // Fetch every album's photos from the cache in one request. Reading them one by one cost a
+    // full round trip each (1.5-3.5s to this host), so a 48-album refresh spent over a minute
+    // on cache lookups alone and timed out in the reader.
+    const cachedPhotos = await remoteCacheGetMany(selected.map((album) => `coserslove:album:${album.id}`));
+
+    const items: DataItem[] = [];
+    // Only albums without a cached photo list need a render.
+    const needRendering = selected.filter((album) => !cachedPhotos.get(`coserslove:album:${album.id}`));
+    const photoMap = new Map<string, string[]>();
+    for (const [key, value] of cachedPhotos) {
+        try {
+            const parsed = JSON.parse(value);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                photoMap.set(key.replace('coserslove:album:', ''), parsed);
+            }
+        } catch {
+            // A corrupt entry is treated as a miss and rebuilt below.
+        }
+    }
+
     // The render host serves at most 3 renders at once and lives in a container with a 512
     // process cap, so a wider pool here only queues work that cannot start.
     const CONCURRENCY = 2;
-    const items: DataItem[] = [];
-    for (let i = 0; i < selected.length; i += CONCURRENCY) {
-        const batch = selected.slice(i, i + CONCURRENCY);
+    for (let i = 0; i < needRendering.length; i += CONCURRENCY) {
+        const batch = needRendering.slice(i, i + CONCURRENCY);
         const resolved = await Promise.all(
             batch.map(async (album) => {
                 let photos: string[] = [];
@@ -85,28 +104,32 @@ async function handler(ctx: Context): Promise<Data> {
                 return { album, photos };
             })
         );
-
         for (const { album, photos } of resolved) {
-            if (photos.length === 0) {
-                items.push(toDataItem(album));
-                continue;
-            }
-            const cover = toReadableImage(album.cover);
-            // Capped to the column so a gallery does not blow out a phone viewport.
-            const gallery = photos.map((photo) => toImageTag(photo)).join('');
-            items.push({
-                title: album.coser ? `${album.title} (@${album.coser})` : album.title,
-                link: album.link,
-                description: `${gallery}<p>共 ${photos.length} 张 · <a href="${album.link}">查看原页面</a></p>`,
-                image: cover || undefined,
-                media: cover
-                    ? {
-                          content: { url: cover, type: 'image/jpeg', medium: 'image' },
-                          thumbnail: { url: cover },
-                      }
-                    : undefined,
-            });
+            photoMap.set(album.id, photos);
         }
+    }
+
+    for (const album of selected) {
+        const photos = photoMap.get(album.id) ?? [];
+        if (photos.length === 0) {
+            items.push(toDataItem(album));
+            continue;
+        }
+        const cover = toReadableImage(album.cover);
+        // Capped to the column so a gallery does not blow out a phone viewport.
+        const gallery = photos.map((photo) => toImageTag(photo)).join('');
+        items.push({
+            title: album.coser ? `${album.title} (@${album.coser})` : album.title,
+            link: album.link,
+            description: `${gallery}<p>共 ${photos.length} 张 · <a href="${album.link}">查看原页面</a></p>`,
+            image: cover || undefined,
+            media: cover
+                ? {
+                      content: { url: cover, type: 'image/jpeg', medium: 'image' },
+                      thumbnail: { url: cover },
+                  }
+                : undefined,
+        });
     }
 
     return {

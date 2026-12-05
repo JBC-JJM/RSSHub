@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
 
-import { baseUrl, buildM3u8Url, parseVideoDetail, parseVideoList, renderViaService, toReadableImage } from './utils';
+import { baseUrl, buildM3u8Url, parseVideoDetail, parseVideoList, remoteCacheGetMany, renderViaService, toReadableImage } from './utils';
 
 const MAX_ITEMS = 50;
 
@@ -53,12 +53,32 @@ async function handler(ctx: Context): Promise<Data> {
     const listHtml = await renderViaService(`${baseUrl}/albums/with-video`);
     const videos = parseVideoList(listHtml).slice(0, limit);
 
-    // Each detail page is a separate render. The render host allows three at once, so a wider
-    // pool here would only queue.
+    // Pull every detail page's cached HTML in one request, then only render the misses. Asking
+    // per page cost a round trip each, which dominated the request time for a list this long.
+    const htmlCacheKey = (url: string): string => `render:html:${url}`;
+    const cachedHtml = await remoteCacheGetMany(videos.map((video) => htmlCacheKey(video.link)));
+
     const items: DataItem[] = [];
+    const pending: { video: (typeof videos)[number]; detail: ReturnType<typeof parseVideoDetail> }[] = [];
+    for (const video of videos) {
+        const html = cachedHtml.get(htmlCacheKey(video.link));
+        if (html) {
+            try {
+                pending.push({ video, detail: parseVideoDetail(html) });
+                continue;
+            } catch {
+                // Fall through and render it.
+            }
+        }
+        pending.push({ video, detail: undefined as unknown as ReturnType<typeof parseVideoDetail> });
+    }
+
+    // Only the pages that were not cached need a render. The render host allows three at once,
+    // so a wider pool here would only queue.
     const CONCURRENCY = 2;
-    for (let i = 0; i < videos.length; i += CONCURRENCY) {
-        const batch = videos.slice(i, i + CONCURRENCY);
+    const missing = pending.filter((entry) => !entry.detail).map((entry) => entry.video);
+    for (let i = 0; i < missing.length; i += CONCURRENCY) {
+        const batch = missing.slice(i, i + CONCURRENCY);
         const parsed = await Promise.all(
             batch.map(async (video) => {
                 try {
@@ -69,8 +89,16 @@ async function handler(ctx: Context): Promise<Data> {
                 }
             })
         );
-
         for (const { video, detail } of parsed) {
+            const slot = pending.find((entry) => entry.video.id === video.id);
+            if (slot) {
+                slot.detail = detail as ReturnType<typeof parseVideoDetail>;
+            }
+        }
+    }
+
+    {
+        for (const { video, detail } of pending) {
             if (!detail) {
                 items.push({
                     title: video.id,
