@@ -110,3 +110,8 @@ if (isWorkerBuild) {
     fs.writeFileSync(path.join(__dirname, '../../assets/build/routes.js'), `export default ${JSON.stringify(namespaces, null, 2)}`.replaceAll(/"module": "(.*)"\n/g, '"module": $1\n'));
     fs.writeFileSync(path.join(__dirname, '../../assets/build/route-paths.ts'), routePathsType);
 }
+
+// Importing every route module leaves a couple of ref'd timers behind, so Node never exits and
+// the CI build sits at this step until it times out. Everything above is written synchronously,
+// so the work is done by this point and exiting is safe.
+process.exit(0);
