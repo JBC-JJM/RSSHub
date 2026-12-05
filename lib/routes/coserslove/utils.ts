@@ -165,19 +165,6 @@ export const remoteCacheDel = async (key: string): Promise<void> => {
     } catch {}
 };
 
-export const remoteCacheSet = async (key: string, value: string, ttlSeconds: number): Promise<void> => {
-    try {
-        await ofetch(`${RENDER_SERVICE}/cache?k=${encodeURIComponent(key)}&key=${encodeURIComponent(RENDER_KEY)}`, {
-            method: 'PUT',
-            body: { value, ttl: ttlSeconds },
-            timeout: 15000,
-            ignoreResponseError: true,
-        });
-    } catch {
-        // A cache write failure must never fail the request.
-    }
-};
-
 /** Read JSON from the remote cache, falling back to `null` on any problem. */
 export const remoteCacheGetJson = async <T>(key: string): Promise<T | null> => {
     const raw = await remoteCacheGet(key);
