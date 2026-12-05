@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
 
-import { baseUrl, getTwitterVideoUrl, parseListing, renderViaService, toDataItem } from './utils';
+import { baseUrl, getTwitterVideoUrls, parseListing, renderViaService, toDataItem } from './utils';
 
 const MAX_ITEMS = 20;
 
@@ -44,27 +44,10 @@ async function handler(ctx: Context): Promise<Data> {
 
     // Prefer Twitter's own mp4. It needs no cookie and no signature, and its CDN is much faster
     // than relaying through the render host; only a tweet Twitter has dropped falls back to the
-    // relay. The lookup is cached per tweet, so this is one request the first time and free
-    // afterwards.
-    const PLAYBACK_CONCURRENCY = 4;
-    const resolved: { video: (typeof videos)[number]; twitterVideoUrl?: string }[] = [];
-    for (let i = 0; i < videos.length; i += PLAYBACK_CONCURRENCY) {
-        const batch = videos.slice(i, i + PLAYBACK_CONCURRENCY);
-        const out = await Promise.all(
-            batch.map(async (video) => {
-                let twitterVideoUrl: string | undefined;
-                try {
-                    twitterVideoUrl = await getTwitterVideoUrl(video.tweetId);
-                } catch {
-                    // Fall back to the relay.
-                }
-                return { video, twitterVideoUrl };
-            })
-        );
-        resolved.push(...out);
-    }
+    // relay. One cache read covers the whole page, so a warm refresh costs a single command.
+    const twitterVideoUrls = await getTwitterVideoUrls(videos.map((video) => video.tweetId));
 
-    const items: DataItem[] = resolved.map(({ video, twitterVideoUrl }) => toDataItem(video, twitterVideoUrl));
+    const items: DataItem[] = videos.map((video) => toDataItem(video, twitterVideoUrls.get(video.tweetId)));
 
     return {
         title: 'TwittHub - 最新视频',

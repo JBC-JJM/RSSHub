@@ -161,19 +161,73 @@ const findBestVideo = (payload: unknown): string | undefined => {
 };
 
 /**
- * The direct mp4 for a tweet, from Twitter's own API, or undefined when the tweet is gone.
+ * Resolve the direct mp4 for one tweet.
+ *
+ * Alias of {@link getTwitterVideoUrls} for the single-tweet case.
+ */
+export const getTwitterVideoUrl = async (tweetId: string): Promise<string | undefined> => {
+    const resolved = await getTwitterVideoUrls([tweetId]);
+    return resolved.get(tweetId);
+};
+
+/**
+ * Resolve the direct mp4 for many tweets with one cache read.
+ *
+ * Upstash bills per command, and a refresh lists 20 tweets, so reading one key at a time made a
+ * single feed request cost 20 commands. One MGET covers the whole set; only the tweets missing
+ * from the cache reach Twitter.
+ */
+export const getTwitterVideoUrls = async (tweetIds: string[]): Promise<Map<string, string | undefined>> => {
+    const out = new Map<string, string | undefined>();
+    if (tweetIds.length === 0) {
+        return out;
+    }
+
+    let values: (string | null)[] = [];
+    try {
+        values = await redis.mget(tweetIds.map((tweetId) => TWITTER_VIDEO_CACHE_KEY(tweetId)));
+    } catch {
+        // A cache failure only costs a lookup, never the feed.
+    }
+
+    const missing: string[] = [];
+    tweetIds.forEach((tweetId, index) => {
+        const value = values[index];
+        if (typeof value === 'string') {
+            // An empty string is a deliberate cache entry: "Twitter has no video for this tweet".
+            out.set(tweetId, value || undefined);
+        } else {
+            missing.push(tweetId);
+        }
+    });
+
+    const LOOKUP_CONCURRENCY = 4;
+    for (let i = 0; i < missing.length; i += LOOKUP_CONCURRENCY) {
+        const batch = missing.slice(i, i + LOOKUP_CONCURRENCY);
+        const resolved = await Promise.all(
+            batch.map(async (tweetId) => {
+                try {
+                    return await fetchTwitterVideoUrl(tweetId);
+                } catch {
+                    return undefined;
+                }
+            })
+        );
+        batch.forEach((tweetId, index) => out.set(tweetId, resolved[index]));
+    }
+
+    return out;
+};
+
+/**
+ * The direct mp4 for one tweet, from Twitter's own API, or undefined when the tweet is gone.
  *
  * Uses the logged-in TweetDetail endpoint: the public syndication endpoint answers
  * `TweetTombstone` for most of the tweets twitthub indexes, while an authenticated session
  * still gets the media for many of them.
  */
-export const getTwitterVideoUrl = async (tweetId: string): Promise<string | undefined> => {
+async function fetchTwitterVideoUrl(tweetId: string): Promise<string | undefined> {
     const cacheKey = TWITTER_VIDEO_CACHE_KEY(tweetId);
-    const cached = await remoteCacheGet(cacheKey);
-    if (cached !== null) {
-        // An empty string is a deliberate cache entry: "Twitter has no video for this tweet".
-        return cached || undefined;
-    }
 
     // config.twitter.authToken is an array (comma-separated in the env), so take the first.
     const token = config.twitter?.authToken?.[0]?.trim();
@@ -219,7 +273,7 @@ export const getTwitterVideoUrl = async (tweetId: string): Promise<string | unde
         // Rate limits and transient failures are not cached, so the next refresh retries.
         return undefined;
     }
-};
+}
 
 /**
  * Playable mp4 for one tweet, proxied through the render service.
