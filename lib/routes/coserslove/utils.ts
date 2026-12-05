@@ -1,4 +1,4 @@
-﻿import { load } from 'cheerio';
+import { load } from 'cheerio';
 import Redis from 'ioredis';
 
 import { config } from '@/config';
@@ -10,7 +10,7 @@ import ofetch from '@/utils/ofetch';
 export const baseUrl = 'https://coserslove.com';
 
 /**
- * An album page shows only 7 photos and hides the rest behind a "缁х画闃呰" button, which
+ * An album page shows only 7 photos and hides the rest behind a "继续阅读" button, which
  * calls `POST /api/reading/continue` with a Cloudflare Turnstile token. The site's
  * `robots.txt` disallows `/api/`, so that endpoint is deliberately off-limits; walking the
  * public `/album/<id>/<n>` pages instead yields 7 photos per page and stops at page 10.
@@ -23,7 +23,7 @@ const PHOTO_CACHE_SECONDS = 60 * 60 * 24;
 // The site sits behind a Cloudflare challenge that only lets static-asset paths through
 // (`/sw.js`, `/favicon.png`, `/ads.js`, `/robots.txt`). Because the site is Astro SSG/SSR,
 // any unmatched path renders the home page, so requesting `/sw.js` returns the album
-// listing 鈥?and `?page=N` still selects the page. Every other route (`/albums/with-video`,
+// listing — and `?page=N` still selects the page. Every other route (`/albums/with-video`,
 // `/album/<id>`, `/video/<id>`) is challenged and unreachable over plain HTTP.
 const BYPASS_PATH = '/sw.js';
 
@@ -248,11 +248,11 @@ export const parseAlbumList = (html: string): AlbumSummary[] => {
         }
 
         const img = $(element).find('img').first();
-        // The card text is "鏍囬 @Coser 148"; the img alt holds a clean title.
+        // The card text is "标题 @Coser 148"; the img alt holds a clean title.
         const cardText = $(element).text().replaceAll(/\s+/g, ' ').trim();
         const alt = img.attr('alt')?.trim();
         const coser = cardText.match(/@([^\s\d]\S*?)(?=\s|$)/)?.[1] ?? '';
-        const title = alt || cardText.replace(/^瑙嗛\s*/, '').replace(/@.*$/, '').trim();
+        const title = alt || cardText.replace(/^视频\s*/, '').replace(/@.*$/, '').trim();
         if (!title) {
             return;
         }
@@ -311,18 +311,18 @@ export const buildMp4Url = (videoId: string): string =>
 export const parseVideoDetail = (html: string): VideoDetail => {
     const title = load(html)('title')
         .text()
-        .replace(/\s*-\s*Cosers鐖盶s*$/, '')
+        .replace(/\s*-\s*Cosers爱\s*$/, '')
         .trim();
     const m3u8 = html.match(/https:\/\/img\.coserslove\.com\/videos\/[^\s"'<>&\\]+\.m3u8/)?.[0];
     // The poster lives in the player's props island, whose quotes arrive HTML-escaped, so try
-    // the escaped form first. og:image is an equivalent fallback; a bare `poster="鈥?` search is
+    // the escaped form first. og:image is an equivalent fallback; a bare `poster="…"` search is
     // unhelpful because the injected ad players ship an empty poster attribute.
     const poster =
         html.match(/"poster":\[0,&quot;([^&]+)&quot;\]/)?.[1] ??
         html.match(/"poster":\[0,"([^"]+)"\]/)?.[1] ??
         html.match(/<meta property="og:image" content="([^"]+)"/)?.[1];
-    // "瑙嗛 1/2" in the title tells how many clips this album has.
-    const fraction = title.match(/瑙嗛\s*(\d+)\s*\/\s*(\d+)/);
+    // "视频 1/2" in the title tells how many clips this album has.
+    const fraction = title.match(/视频\s*(\d+)\s*\/\s*(\d+)/);
     return {
         title,
         m3u8,
@@ -334,8 +334,8 @@ export const parseVideoDetail = (html: string): VideoDetail => {
 };
 
 /**
- * The episode selector ("閫夐泦") is serialised into an `astro-island` props attribute shaped
- * like `{"videos":[[{"id":[0,"<uuid>"],"duration_seconds":[0,102]}, 鈥],"currentPart":[0,0]}`.
+ * The episode selector ("选集") is serialised into an `astro-island` props attribute shaped
+ * like `{"videos":[[{"id":[0,"<uuid>"],"duration_seconds":[0,102]}, …]],"currentPart":[0,0]}`.
  * The attribute's quotes arrive HTML-escaped, so the blob is decoded first. Every part page
  * carries the full list, so a single render is enough to enumerate a whole series.
  */
@@ -380,9 +380,9 @@ export const parseVideoParts = (html: string): { id: string; durationSeconds?: n
     return parts;
 };
 
-/** Collect photo count for an album, taken from the download button label ("鈥?鈥?148寮犲浘鐗?). */
+/** Collect photo count for an album, taken from the download button label ("… • 148张图片"). */
 export const parsePhotoCount = (html: string): number | undefined => {
-    const m = html.match(/(\d+)\s*寮犲浘鐗?);
+    const m = html.match(/(\d+)\s*张图片/);
     return m ? Number(m[1]) : undefined;
 };
 
@@ -414,9 +414,9 @@ export const getPublishDate = async (kind: 'album' | 'video', id: string): Promi
 
 /**
  * Photo URLs from an album detail page, in page order. The site paginates a large album as
- * `/album/<id>/2`, `/album/<id>/3`鈥?and the caller walks those pages.
+ * `/album/<id>/2`, `/album/<id>/3`… and the caller walks those pages.
  *
- * Only images whose alt starts with the album's own caption (`鈥?Cosplay鐓х墖 N`) are kept:
+ * Only images whose alt starts with the album's own caption (`… Cosplay照片 N`) are kept:
  * every page also renders a related-albums strip whose thumbnails point at *other* albums.
  * Deduplicated because the cover appears again at the top of each page.
  */
@@ -428,8 +428,8 @@ export const parseAlbumPhotos = (html: string, albumId: string): string[] => {
     $('img').each((_, element) => {
         const alt = $(element).attr('alt') ?? '';
         const src = $(element).attr('src') ?? '';
-        // The gallery images carry "鈥?Cosplay鐓х墖 <n>"; related albums do not.
-        if (!/Cosplay鐓х墖/.test(alt)) {
+        // The gallery images carry "… Cosplay照片 <n>"; related albums do not.
+        if (!/Cosplay照片/.test(alt)) {
             return;
         }
         const m = src.match(new RegExp(`/pic/${albumId}/([0-9a-f-]{36})/(?:md|lg|xl)\\.avif`));

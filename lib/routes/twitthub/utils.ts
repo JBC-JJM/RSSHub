@@ -1,4 +1,4 @@
-﻿import { load } from 'cheerio';
+import { load } from 'cheerio';
 import Redis from 'ioredis';
 
 import { config } from '@/config';
@@ -441,15 +441,15 @@ export const isoDurationToClock = (iso: string): string | undefined => {
  * relayed copy is used so the item still plays.
  */
 export const toDataItem = (video: VideoItem, twitterVideoUrl?: string): DataItem => {
-    const title = video.title || (video.author ? `@${video.author} 鐨勮棰慲 : video.tweetId);
-    const details = [video.author ? `@${video.author}` : '', video.durationText].filter(Boolean).join(' 路 ');
+    const title = video.title || (video.author ? `@${video.author} 的视频` : video.tweetId);
+    const details = [video.author ? `@${video.author}` : '', video.durationText].filter(Boolean).join(' · ');
     // width/height are what makes readers lay out a player at all, but the literal values
     // would overflow a phone. The inline style caps the rendered box to the column width
     // while keeping the attributes for detection and aspect ratio.
     const playback = twitterVideoUrl || toPlaybackUrl(video.tweetId);
     const player = `<video width="1280" height="720" controls="controls" poster="${video.thumbnail}" src="${playback}" style="max-width:100%;height:auto;display:block"></video>`;
-    const source = twitterVideoUrl ? '鍘熻棰戯紙Twitter 鐩撮摼锛? : '瑙嗛锛堜腑杞級';
-    const links = `<p><a href="${playback}">${source}</a> 路 <a href="${video.link}">鏌ョ湅鍘熼〉闈?/a></p>`;
+    const source = twitterVideoUrl ? '原视频（Twitter 直链）' : '视频（中转）';
+    const links = `<p><a href="${playback}">${source}</a> · <a href="${video.link}">查看原页面</a></p>`;
     const footer = `<p>${details}</p>`;
 
     return {
