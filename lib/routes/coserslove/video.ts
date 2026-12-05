@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
 
-import { baseUrl, buildM3u8Url, parseVideoDetail, parseVideoList, remoteCacheGetMany, renderViaService, toReadableImage } from './utils';
+import { baseUrl, buildM3u8Url, getVideoListing, parseVideoDetail, remoteCacheGetMany, renderViaService, toReadableImage } from './utils';
 
 const MAX_ITEMS = 50;
 
@@ -50,8 +50,9 @@ async function handler(ctx: Context): Promise<Data> {
     // few more source videos are visited than entries are returned.
     const limit = Math.min(requested, MAX_ITEMS);
 
-    const listHtml = await renderViaService(`${baseUrl}/albums/with-video`);
-    const videos = parseVideoList(listHtml).slice(0, limit);
+    // Never throws: when the render host is down this serves the last good listing, so a
+    // napping host costs freshness instead of the whole feed.
+    const videos = (await getVideoListing()).slice(0, limit);
 
     // Pull every detail page's cached HTML in one request, then only render the misses. Asking
     // per page cost a round trip each, which dominated the request time for a list this long.
@@ -99,12 +100,10 @@ async function handler(ctx: Context): Promise<Data> {
 
     {
         for (const { video, detail } of pending) {
+            // No detail page and no cached copy: skip the entry. Emitting a player-less stub
+            // would just clutter the feed, and the reader will pick the video up on a later
+            // refresh once the render host is back.
             if (!detail) {
-                items.push({
-                    title: video.id,
-                    link: video.link,
-                    description: `<p><a href="${video.link}">查看原页面</a></p>`,
-                });
                 continue;
             }
 

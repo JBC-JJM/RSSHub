@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
 
-import { baseUrl, getTwitterVideoUrls, parseListing, renderViaService, toDataItem } from './utils';
+import { baseUrl, getListing, getTwitterVideoUrls, toDataItem } from './utils';
 
 const MAX_ITEMS = 20;
 
@@ -39,8 +39,8 @@ async function handler(ctx: Context): Promise<Data> {
     const requested = Number(ctx.req.query('limit') ?? MAX_ITEMS) || MAX_ITEMS;
     const limit = Math.min(requested, MAX_ITEMS);
 
-    const listingHtml = await renderViaService(`${baseUrl}/`);
-    const videos = parseListing(listingHtml).slice(0, limit);
+    // Never throws: a sleeping render host falls back to the last stored listing.
+    const videos = (await getListing()).slice(0, limit);
 
     // Prefer Twitter's own mp4. It needs no cookie and no signature, and its CDN is much faster
     // than relaying through the render host; only a tweet Twitter has dropped falls back to the

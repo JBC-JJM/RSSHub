@@ -57,6 +57,18 @@ const remoteCacheSet = async (key: string, value: string, ttlSeconds: number): P
     }
 };
 
+const remoteCacheGetJson = async <T>(key: string): Promise<T | null> => {
+    const raw = await remoteCacheGet(key);
+    if (!raw) {
+        return null;
+    }
+    try {
+        return JSON.parse(raw) as T;
+    } catch {
+        return null;
+    }
+};
+
 export type VideoItem = {
     tweetId: string;
     /** Path on twitthub, `/v/<tweetId>`. */
@@ -468,4 +480,37 @@ export const toDataItem = (video: VideoItem, twitterVideoUrl?: string): DataItem
               }
             : undefined,
     };
+};
+
+const LISTING_CACHE_KEY = 'twitthub:listing';
+// The listing only gains items, so the last good copy stays useful for days.
+const LISTING_CACHE_SECONDS = 7 * 24 * 60 * 60;
+
+/** JSON turns the publish date into a string; turn it back before building the feed. */
+type StoredVideo = Omit<VideoItem, 'publishedAt'> & { publishedAt?: string };
+
+const reviveItem = (stored: StoredVideo): VideoItem => ({
+    ...stored,
+    publishedAt: stored.publishedAt ? new Date(stored.publishedAt) : undefined,
+});
+
+/**
+ * The listing, from the renderer when it is up and from the last good copy when it is not.
+ *
+ * The render host naps whenever it is idle, and letting it throw turned the whole feed into a
+ * 503. Serving the previous listing keeps the feed alive, just a little stale.
+ */
+export const getListing = async (): Promise<VideoItem[]> => {
+    try {
+        const html = await renderViaService(`${baseUrl}/`);
+        const items = parseListing(html);
+        if (items.length > 0) {
+            await remoteCacheSet(LISTING_CACHE_KEY, JSON.stringify(items), LISTING_CACHE_SECONDS);
+            return items;
+        }
+    } catch {
+        // Fall through to the stored copy.
+    }
+    const stored = await remoteCacheGetJson<StoredVideo[]>(LISTING_CACHE_KEY);
+    return stored ? stored.map(reviveItem) : [];
 };

@@ -588,3 +588,31 @@ export const toDataItem = (album: AlbumSummary, pubDate?: Date): DataItem => {
         pubDate,
     };
 };
+
+const VIDEO_LIST_CACHE_KEY = 'coserslove:listing:video';
+// The listing only gains items, so the last good copy stays useful for days. The warmer
+// refreshes it whenever the render host is awake.
+const VIDEO_LIST_CACHE_SECONDS = 7 * 24 * 60 * 60;
+
+/** One entry of the "albums with video" listing. */
+export type VideoListEntry = { id: string; link: string };
+
+/**
+ * The video listing, from the renderer when it is up and from the last good copy when it is not.
+ *
+ * The render host is a free box that naps, and letting a napping host throw used to turn the
+ * whole video feed into a 503. A slightly stale list is a far better failure mode.
+ */
+export const getVideoListing = async (): Promise<VideoListEntry[]> => {
+    try {
+        const html = await renderViaService(`${baseUrl}/albums/with-video`);
+        const videos = parseVideoList(html);
+        if (videos.length > 0) {
+            await remoteCacheSet(VIDEO_LIST_CACHE_KEY, JSON.stringify(videos), VIDEO_LIST_CACHE_SECONDS);
+            return videos;
+        }
+    } catch {
+        // Fall back to the stored copy below.
+    }
+    return (await remoteCacheGetJson<VideoListEntry[]>(VIDEO_LIST_CACHE_KEY)) ?? [];
+};

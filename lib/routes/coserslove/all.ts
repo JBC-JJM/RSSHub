@@ -6,11 +6,11 @@ import {
     buildM3u8Url,
     collectAlbumPhotos,
     fetchAlbumPage,
+    getVideoListing,
     PAGE_SIZE,
     parseAlbumList,
     parsePhotoCount,
     parseVideoDetail,
-    parseVideoList,
     publishDateKey,
     remoteCacheGetMany,
     renderThrottled,
@@ -172,8 +172,9 @@ async function handler(ctx: Context): Promise<Data> {
     }
 
     // ---- videos ----
-    const listHtml = await renderThrottled(`${baseUrl}/albums/with-video`);
-    const videos = parseVideoList(listHtml).slice(0, 24);
+    // Falls back to the stored listing when the render host is asleep, so this half of the
+    // merged feed cannot take the whole route down.
+    const videos = (await getVideoListing()).slice(0, 24);
 
     // Same idea for videos: their detail HTML and publish dates come back in one request.
     const videoHtmlKeys = videos.map((video) => `render:html:${video.link}`);
