@@ -335,8 +335,11 @@ async function fetchTwitterVideoUrl(tweetId: string): Promise<string | undefined
  */
 export const toPlaybackUrl = (tweetId: string): string => `${RENDER_SERVICE}/th/${tweetId}.mp4?key=${encodeURIComponent(RENDER_KEY)}`;
 
-/** Thumbnails come from Supabase storage; they are webp and readers handle it fine. */
-export const toThumbnail = (url: string): string => url;
+/** Thumbnails come from Supabase storage as webp with `x-robots-tag: none`; some readers
+ * refuse both the format and the no-index header, so pass them through the same JPEG proxy the
+ * coserslove route uses. */
+export const toThumbnail = (url: string): string =>
+    url ? `https://images.weserv.nl/?url=${encodeURIComponent(url)}&output=jpg&w=800` : '';
 
 const cleanText = (value: string): string => value.replaceAll(/\s+/g, ' ').trim();
 
@@ -459,7 +462,8 @@ export const toDataItem = (video: VideoItem, twitterVideoUrl?: string): DataItem
     // would overflow a phone. The inline style caps the rendered box to the column width
     // while keeping the attributes for detection and aspect ratio.
     const playback = twitterVideoUrl || toPlaybackUrl(video.tweetId);
-    const player = `<video width="1280" height="720" controls="controls" poster="${video.thumbnail}" src="${playback}" style="max-width:100%;height:auto;display:block"></video>`;
+    const thumbnail = toThumbnail(video.thumbnail);
+    const player = `<video width="1280" height="720" controls="controls" poster="${thumbnail}" src="${playback}" style="max-width:100%;height:auto;display:block"></video>`;
     const source = twitterVideoUrl ? '原视频（Twitter 直链）' : '视频（中转）';
     const links = `<p><a href="${playback}">${source}</a> · <a href="${video.link}">查看原页面</a></p>`;
     const footer = `<p>${details}</p>`;
@@ -469,14 +473,14 @@ export const toDataItem = (video: VideoItem, twitterVideoUrl?: string): DataItem
         link: video.link,
         description: `${player}${links}${footer}`,
         author: video.author || undefined,
-        image: video.thumbnail || undefined,
+        image: thumbnail || undefined,
         pubDate: video.publishedAt,
         enclosure_url: playback,
         enclosure_type: 'video/mp4',
-        media: video.thumbnail
+        media: thumbnail
             ? {
                   content: { url: playback, type: 'video/mp4', medium: 'video' },
-                  thumbnail: { url: video.thumbnail },
+                  thumbnail: { url: thumbnail },
               }
             : undefined,
     };
