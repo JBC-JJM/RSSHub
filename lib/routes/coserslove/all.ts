@@ -6,12 +6,13 @@ import {
     buildM3u8Url,
     collectAlbumPhotos,
     fetchAlbumPage,
-    getPublishDate,
     PAGE_SIZE,
     parseAlbumList,
     parsePhotoCount,
     parseVideoDetail,
     parseVideoList,
+    publishDateKey,
+    remoteCacheGetMany,
     renderThrottled,
     toDataItem,
     toImageTag,
@@ -131,47 +132,78 @@ async function handler(ctx: Context): Promise<Data> {
         if (added === 0 || albums.length >= MAX_DETAIL_ITEMS) break;
     }
 
-    for (let i = 0; i < albums.length; i += CONCURRENCY) {
-        const batch = albums.slice(i, i + CONCURRENCY);
-        const resolved = await Promise.all(
-            batch.map(async (album) => {
-                let photos: string[] = [];
-                try {
-                    photos = await collectAlbumPhotos(album);
-                } catch {
-                    // cover only on failure
-                }
-                return { album, photos, pubDate: await getPublishDate('album', album.id) };
-            })
-        );
-        for (const { album, photos, pubDate } of resolved) {
-            // pubDate has to go on the item itself, not just the sort key, or readers show no
-            // date and the ordering looks arbitrary.
-            entries.push({ item: { ...albumItem(album, photos), pubDate }, pubDate, fallback: entries.length });
+    // Read every cached photo list and publish date in one round trip. Doing this per album
+    // cost 1.5-3.5s each over the tunnel, which dominated the request time.
+    const albumPhotoKeys = albums.map((album) => `coserslove:album:${album.id}`);
+    const albumDateKeys = albums.map((album) => publishDateKey('album', album.id));
+    const albumCache = await remoteCacheGetMany([...albumPhotoKeys, ...albumDateKeys]);
+
+    const photoOf = (albumId: string): string[] | undefined => {
+        const raw = albumCache.get(`coserslove:album:${albumId}`);
+        if (!raw) return undefined;
+        try {
+            const parsed = JSON.parse(raw);
+            return Array.isArray(parsed) && parsed.length > 0 ? parsed : undefined;
+        } catch {
+            return undefined;
         }
+    };
+    const dateOf = (key: string): Date | undefined => {
+        const raw = albumCache.get(key);
+        if (!raw) return undefined;
+        const parsed = new Date(raw);
+        return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+    };
+
+    for (const album of albums) {
+        let photos = photoOf(album.id);
+        if (!photos) {
+            // Only uncached albums need renders.
+            try {
+                photos = await collectAlbumPhotos(album);
+            } catch {
+                photos = [];
+            }
+        }
+        const pubDate = dateOf(publishDateKey('album', album.id));
+        // pubDate has to go on the item itself, not just the sort key, or readers show no
+        // date and the ordering looks arbitrary.
+        entries.push({ item: { ...albumItem(album, photos), pubDate }, pubDate, fallback: entries.length });
     }
 
     // ---- videos ----
     const listHtml = await renderThrottled(`${baseUrl}/albums/with-video`);
     const videos = parseVideoList(listHtml).slice(0, 24);
-    for (let i = 0; i < videos.length; i += CONCURRENCY) {
-        const batch = videos.slice(i, i + CONCURRENCY);
-        const resolved = await Promise.all(
-            batch.map(async (video) => {
-                let detail: ReturnType<typeof parseVideoDetail> | undefined;
-                try {
-                    detail = parseVideoDetail(await renderThrottled(video.link));
-                } catch {
-                    // keep the id as a minimal item
-                }
-                return { video, detail, pubDate: await getPublishDate('video', video.id) };
-            })
-        );
-        for (const { video, detail, pubDate } of resolved) {
-            const items = detail ? videoItems(video, detail) : [{ title: video.id, link: video.link, description: `<p><a href="${video.link}">查看原页面</a></p>` }];
-            for (const item of items) {
-                entries.push({ item: { ...item, pubDate }, pubDate, fallback: entries.length });
+
+    // Same idea for videos: their detail HTML and publish dates come back in one request.
+    const videoHtmlKeys = videos.map((video) => `render:html:${video.link}`);
+    const videoDateKeys = videos.map((video) => publishDateKey('video', video.id));
+    const videoCache = await remoteCacheGetMany([...videoHtmlKeys, ...videoDateKeys]);
+
+    for (const video of videos) {
+        let detail: ReturnType<typeof parseVideoDetail> | undefined;
+        const cachedHtml = videoCache.get(`render:html:${video.link}`);
+        if (cachedHtml) {
+            try {
+                detail = parseVideoDetail(cachedHtml);
+            } catch {
+                detail = undefined;
             }
+        }
+        if (!detail) {
+            try {
+                detail = parseVideoDetail(await renderThrottled(video.link));
+            } catch {
+                // keep the id as a minimal item
+            }
+        }
+        const rawDate = videoCache.get(publishDateKey('video', video.id));
+        const parsedDate = rawDate ? new Date(rawDate) : undefined;
+        const pubDate = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : undefined;
+
+        const items = detail ? videoItems(video, detail) : [{ title: video.id, link: video.link, description: `<p><a href="${video.link}">查看原页面</a></p>` }];
+        for (const item of items) {
+            entries.push({ item: { ...item, pubDate }, pubDate, fallback: entries.length });
         }
     }
 
