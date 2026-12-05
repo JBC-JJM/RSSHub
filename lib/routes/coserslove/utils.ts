@@ -597,6 +597,22 @@ const VIDEO_LIST_CACHE_SECONDS = 7 * 24 * 60 * 60;
 /** One entry of the "albums with video" listing. */
 export type VideoListEntry = { id: string; link: string };
 
+/** Cache key for the *parsed* detail of a video, as opposed to the raw HTML. */
+export const videoDetailKey = (id: string): string => `coserslove:video:${id}`;
+
+const VIDEO_DETAIL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * Keep the parsed detail (parts, m3u8 stream, poster) rather than only the page HTML.
+ *
+ * The HTML is big and expires in a day, while the detail is a few hundred bytes and never
+ * changes once published. Storing it is what lets the video feed keep working for a week even
+ * if the render host never wakes up.
+ */
+export const storeVideoDetail = async (id: string, detail: unknown): Promise<void> => {
+    await remoteCacheSet(videoDetailKey(id), JSON.stringify(detail), VIDEO_DETAIL_SECONDS);
+};
+
 /**
  * The video listing, from the renderer when it is up and from the last good copy when it is not.
  *

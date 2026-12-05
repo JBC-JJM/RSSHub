@@ -14,9 +14,11 @@ import {
     publishDateKey,
     remoteCacheGetMany,
     renderThrottled,
+    storeVideoDetail,
     toDataItem,
     toImageTag,
     toReadableImage,
+    videoDetailKey,
 } from './utils';
 
 // Albums (48) and videos (24) together are 72 items; a multi-part video adds more on top.
@@ -179,14 +181,25 @@ async function handler(ctx: Context): Promise<Data> {
     // Same idea for videos: their detail HTML and publish dates come back in one request.
     const videoHtmlKeys = videos.map((video) => `render:html:${video.link}`);
     const videoDateKeys = videos.map((video) => publishDateKey('video', video.id));
-    const videoCache = await remoteCacheGetMany([...videoHtmlKeys, ...videoDateKeys]);
+    const videoDetailKeys = videos.map((video) => videoDetailKey(video.id));
+    const videoCache = await remoteCacheGetMany([...videoHtmlKeys, ...videoDateKeys, ...videoDetailKeys]);
 
     for (const video of videos) {
         let detail: ReturnType<typeof parseVideoDetail> | undefined;
+        // The parsed detail outlives the page HTML by a week and needs no renderer.
+        const storedDetail = videoCache.get(videoDetailKey(video.id));
+        if (storedDetail) {
+            try {
+                detail = JSON.parse(storedDetail) as ReturnType<typeof parseVideoDetail>;
+            } catch {
+                detail = undefined;
+            }
+        }
         const cachedHtml = videoCache.get(`render:html:${video.link}`);
-        if (cachedHtml) {
+        if (!detail && cachedHtml) {
             try {
                 detail = parseVideoDetail(cachedHtml);
+                await storeVideoDetail(video.id, detail);
             } catch {
                 detail = undefined;
             }
@@ -194,16 +207,19 @@ async function handler(ctx: Context): Promise<Data> {
         if (!detail) {
             try {
                 detail = parseVideoDetail(await renderThrottled(video.link));
+                await storeVideoDetail(video.id, detail);
             } catch {
-                // keep the id as a minimal item
+                // The video is skipped below rather than emitted as a player-less stub.
             }
         }
         const rawDate = videoCache.get(publishDateKey('video', video.id));
         const parsedDate = rawDate ? new Date(rawDate) : undefined;
         const pubDate = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : undefined;
 
-        const items = detail ? videoItems(video, detail) : [{ title: video.id, link: video.link, description: `<p><a href="${video.link}">查看原页面</a></p>` }];
-        for (const item of items) {
+        if (!detail) {
+            continue;
+        }
+        for (const item of videoItems(video, detail)) {
             entries.push({ item: { ...item, pubDate }, pubDate, fallback: entries.length });
         }
     }

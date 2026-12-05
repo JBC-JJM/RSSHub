@@ -2,7 +2,17 @@ import type { Context } from 'hono';
 
 import type { Data, DataItem, Route } from '@/types';
 
-import { baseUrl, buildM3u8Url, getVideoListing, parseVideoDetail, remoteCacheGetMany, renderViaService, toReadableImage } from './utils';
+import {
+    baseUrl,
+    buildM3u8Url,
+    getVideoListing,
+    parseVideoDetail,
+    remoteCacheGetMany,
+    renderViaService,
+    storeVideoDetail,
+    toReadableImage,
+    videoDetailKey,
+} from './utils';
 
 const MAX_ITEMS = 50;
 
@@ -57,15 +67,31 @@ async function handler(ctx: Context): Promise<Data> {
     // Pull every detail page's cached HTML in one request, then only render the misses. Asking
     // per page cost a round trip each, which dominated the request time for a list this long.
     const htmlCacheKey = (url: string): string => `render:html:${url}`;
-    const cachedHtml = await remoteCacheGetMany(videos.map((video) => htmlCacheKey(video.link)));
+    const cachedHtml = await remoteCacheGetMany([
+        ...videos.map((video) => htmlCacheKey(video.link)),
+        // The parsed detail outlives the page HTML by a week, so a sleeping render host costs
+        // nothing once a video has been seen at least once.
+        ...videos.map((video) => videoDetailKey(video.id)),
+    ]);
 
     const items: DataItem[] = [];
     const pending: { video: (typeof videos)[number]; detail: ReturnType<typeof parseVideoDetail> }[] = [];
     for (const video of videos) {
+        const stored = cachedHtml.get(videoDetailKey(video.id));
+        if (stored) {
+            try {
+                pending.push({ video, detail: JSON.parse(stored) as ReturnType<typeof parseVideoDetail> });
+                continue;
+            } catch {
+                // A corrupt entry is rebuilt from the page below.
+            }
+        }
         const html = cachedHtml.get(htmlCacheKey(video.link));
         if (html) {
             try {
-                pending.push({ video, detail: parseVideoDetail(html) });
+                const detail = parseVideoDetail(html);
+                pending.push({ video, detail });
+                await storeVideoDetail(video.id, detail);
                 continue;
             } catch {
                 // Fall through and render it.
@@ -84,7 +110,9 @@ async function handler(ctx: Context): Promise<Data> {
             batch.map(async (video) => {
                 try {
                     const html = await renderViaService(video.link);
-                    return { video, detail: parseVideoDetail(html) };
+                    const detail = parseVideoDetail(html);
+                    await storeVideoDetail(video.id, detail);
+                    return { video, detail };
                 } catch {
                     return { video, detail: undefined };
                 }
