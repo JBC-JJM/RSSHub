@@ -1,4 +1,5 @@
 import { load } from 'cheerio';
+import Redis from 'ioredis';
 
 import { config } from '@/config';
 import type { DataItem } from '@/types';
@@ -12,14 +13,17 @@ export const baseUrl = 'https://www.twitthub.com';
 const RENDER_SERVICE = 'https://t-gkd36h98.go.altare.global';
 const RENDER_KEY = 'csr_1ba63d9d9c27c20c0385b4e2353d391780ece3100a8960d0';
 
-/** Read/write the render host's persistent cache. Failures never fail the request. */
+// Shared cache, same Redis the coserslove route uses: reading through the tunnel costs seconds
+// per key, while Redis answers in milliseconds.
+const redis = new Redis(config.redis?.url ?? '', {
+    maxRetriesPerRequest: 2,
+    connectTimeout: 10000,
+});
+
 const remoteCacheGet = async (key: string): Promise<string | null> => {
     try {
-        const res = await ofetch<{ hit: boolean; value?: string }>(
-            `${RENDER_SERVICE}/cache?k=${encodeURIComponent(key)}&key=${encodeURIComponent(RENDER_KEY)}`,
-            { timeout: 15000, ignoreResponseError: true }
-        );
-        return res?.hit && typeof res.value === 'string' ? res.value : null;
+        const value = await redis.get(key);
+        return typeof value === 'string' && value ? value : null;
     } catch {
         return null;
     }
@@ -27,12 +31,7 @@ const remoteCacheGet = async (key: string): Promise<string | null> => {
 
 const remoteCacheSet = async (key: string, value: string, ttlSeconds: number): Promise<void> => {
     try {
-        await ofetch(`${RENDER_SERVICE}/cache?k=${encodeURIComponent(key)}&key=${encodeURIComponent(RENDER_KEY)}`, {
-            method: 'PUT',
-            body: { value, ttl: ttlSeconds },
-            timeout: 15000,
-            ignoreResponseError: true,
-        });
+        await redis.set(key, value, 'EX', Math.max(1, Math.floor(ttlSeconds)));
     } catch {
         // A cache write failure must never fail the feed.
     }

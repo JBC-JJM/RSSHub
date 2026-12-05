@@ -1,5 +1,7 @@
 import { load } from 'cheerio';
+import Redis from 'ioredis';
 
+import { config } from '@/config';
 import type { DataItem } from '@/types';
 import cache from '@/utils/cache';
 import ofetch from '@/utils/ofetch';
@@ -107,47 +109,60 @@ export const renderViaService = async (url: string): Promise<string> => {
 };
 
 /**
- * Persistent cache on the render host.
+ * Shared cache, backed by Redis.
  *
- * RSSHub's own cache is in-process on Vercel, so it dies with every cold start. That made a
- * 48-album refresh re-render everything (~79s) and blow past Inoreader's 60s fetch limit even
- * when nothing had changed. Anything expensive goes through here instead, on a host that
- * stays up.
+ * RSSHub's own cache is in-process on Vercel, so it dies with every cold start. The previous
+ * store lived on the render host, but that host is reached through a tunnel and each read cost
+ * 1.5-3.5s - a 48-album refresh then spent over a minute on lookups alone and timings out in the
+ * reader. Redis answers in about 2ms, and being external it survives restarts on both sides.
+ *
+ * The scraper on the VPS writes the same keys, so whichever side ran last, the data is shared.
  */
+const redis = new Redis(config.redis?.url ?? '', {
+    // Vercel functions are short-lived; a hung connection must not hold a request open.
+    maxRetriesPerRequest: 2,
+    connectTimeout: 10000,
+    lazyConnect: false,
+});
+
 export const remoteCacheGet = async (key: string): Promise<string | null> => {
     const values = await remoteCacheGetMany([key]);
     return values.get(key) ?? null;
 };
 
-/**
- * Read many keys in one round trip.
- *
- * Each individual /cache call costs 1.5-3.5s over the public internet to this host, because it
- * sits behind a tunnel. A 48-album feed was therefore spending 70-170s on cache reads alone and
- * overrunning the reader's timeout. Reading in one request makes the cost independent of how
- * many keys are needed.
- */
+/** Read many keys in one MGET, so the cost does not grow with the number of albums. */
 export const remoteCacheGetMany = async (keys: string[]): Promise<Map<string, string>> => {
     const out = new Map<string, string>();
     if (keys.length === 0) {
         return out;
     }
-
-    const query = keys.map((key) => `k=${encodeURIComponent(key)}`).join('&');
     try {
-        const res = await ofetch<{ hit: boolean; values?: Record<string, string> }>(
-            `${RENDER_SERVICE}/cache-batch?${query}&key=${encodeURIComponent(RENDER_KEY)}`,
-            { timeout: 20000, ignoreResponseError: true }
-        );
-        for (const [key, value] of Object.entries(res?.values ?? {})) {
-            if (typeof value === 'string') {
+        const values = await redis.mget(keys);
+        for (const [index, key] of keys.entries()) {
+            const value = values[index];
+            if (typeof value === 'string' && value) {
                 out.set(key, value);
             }
         }
     } catch {
-        // On failure the caller simply treats everything as a miss and rebuilds.
+        // Treat a Redis problem as a cache miss; the route rebuilds from source.
     }
     return out;
+};
+
+export const remoteCacheSet = async (key: string, value: string, ttlSeconds: number): Promise<void> => {
+    try {
+        await redis.set(key, value, 'EX', Math.max(1, Math.floor(ttlSeconds)));
+    } catch {
+        // A cache write failure must never fail the request.
+    }
+};
+
+/** Delete keys, used when a stored value turns out to be unusable. */
+export const remoteCacheDel = async (key: string): Promise<void> => {
+    try {
+        await redis.del(key);
+    } catch {}
 };
 
 export const remoteCacheSet = async (key: string, value: string, ttlSeconds: number): Promise<void> => {
