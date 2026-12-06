@@ -88,6 +88,9 @@ const fetchPost = (card: Card): Promise<PawchivePost> =>
  * The thumbnail host answers every stored file with a stable, long-cached image, which is what
  * makes it usable in a feed: the archive withholds a direct link for some files and hands out a
  * short-lived signed URL instead.
+ *
+ * It flattens animated GIFs to a single frame, though - a 147-frame GIF comes back as one still
+ * image of a few kilobytes - so animations must come from the file host instead.
  */
 const thumbnailOf = (path: string): string => `${thumbnailUrl}${path}`;
 
@@ -98,6 +101,8 @@ const thumbnailOf = (path: string): string => `${thumbnailUrl}${path}`;
 const downloadOf = (path: string): string => `${fileUrl}${path}`;
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'jfif']);
+// A GIF is very likely animated, and the thumbnail host would serve only its first frame.
+const ANIMATED_EXTENSIONS = new Set(['gif']);
 const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'mkv']);
 const AUDIO_EXTENSIONS = new Set(['mp3', 'm4a', 'ogg', 'wav', 'flac']);
 
@@ -140,7 +145,11 @@ const renderFiles = (post: PawchivePost): string => {
         const extension = (name.split('.').pop() ?? '').toLowerCase();
         const direct = file.path ? downloadOf(file.path) : undefined;
 
-        if (file.path && IMAGE_EXTENSIONS.has(extension)) {
+        if (file.path && ANIMATED_EXTENSIONS.has(extension)) {
+            // An animated GIF has to come from the file host: the thumbnail host keeps the first
+            // frame only, which is why a still would appear where an animation belongs.
+            blocks.push(`<p><img src="${downloadOf(file.path)}" alt="${name}" style="max-width:100%;height:auto"></p>`);
+        } else if (file.path && IMAGE_EXTENSIONS.has(extension)) {
             blocks.push(`<p><img src="${thumbnailOf(file.path)}" alt="${name}" style="max-width:100%;height:auto"></p>`);
         } else if (direct && VIDEO_EXTENSIONS.has(extension)) {
             // Explicit width/height let a reader lay the player out instead of collapsing it; the
@@ -202,15 +211,18 @@ async function handler() {
         const body = post ? renderFiles(post) : '';
         const content = post?.content && post.content !== '<p></p>' ? post.content : '';
 
-        const cover = post?.file?.path ? thumbnailOf(post.file.path) : undefined;
         const mainPath = post?.file?.path;
         const mainExtension = (mainPath?.split('.').pop() ?? '').toLowerCase();
+        const mainIsAnimated = Boolean(mainPath) && ANIMATED_EXTENSIONS.has(mainExtension);
 
-        // The cover is always an image; a post whose main file is media should still expose that
-        // media as the enclosure, so a reader can play it straight from the list.
+        // The cover keeps its animation: a thumbnail would reduce it to the first frame.
+        const cover = mainPath ? (mainIsAnimated ? downloadOf(mainPath) : thumbnailOf(mainPath)) : undefined;
+
+        // A post whose main file is media should expose that media as the enclosure, so a reader
+        // can play it straight from the list; the cover labels itself otherwise.
         const mainType = mainPath ? MEDIA_TYPE[mainExtension] : undefined;
         const enclosure = mainPath && mainType ? downloadOf(mainPath) : cover;
-        const enclosureType = mainPath && mainType ? mainType : cover ? 'image/webp' : undefined;
+        const enclosureType = mainPath && mainType ? mainType : mainPath && mainIsAnimated ? 'image/gif' : cover ? 'image/webp' : undefined;
 
         return {
             title: post?.title || 'Untitled Post',
