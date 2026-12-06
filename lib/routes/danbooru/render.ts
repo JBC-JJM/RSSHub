@@ -31,9 +31,11 @@ const thumbnailOf = (post: DanbooruPost): string | undefined => {
  * The body. Animations keep their original bytes because nothing else on the CDN is animated -
  * every narrower size is a single-frame JPEG, which is why a GIF must not be pointed at one.
  *
- * Videos are linked instead of embedded: the CDN answers a browser-identified request for an
- * `original/*.mp4` with a Cloudflare challenge, so an embedded player fails to load in a reader
- * even though the same URL plays once opened directly.
+ * Videos keep the same shape as the other routes in this instance (a `<video>` with a `poster`),
+ * but the CDN answers any request carrying a browser user agent for `original/*.mp4` with a
+ * Cloudflare challenge - regardless of referer - so the player may fail to start. The poster
+ * keeps a failure from showing as a broken image, and the link beside it always works: opening
+ * it hands the URL to the browser, which is what makes playback succeed there.
  *
  * Stills use the smallest thumbnail, and any post whose file is withheld is only linked.
  */
@@ -44,18 +46,23 @@ const renderMedia = (post: DanbooruPost, link: string): string => {
         return `<p><a href="${link}">原帖</a>（该文件未公开提供，请到原页面查看）</p>`;
     }
 
+    const preview = thumbnailOf(post);
+
     if (ANIMATED_EXTENSIONS.has(extension)) {
         return `<p><img src="${post.file_url}" alt="" style="max-width:100%;height:auto"></p>`;
     }
 
     const mediaType = MEDIA_TYPE[extension];
     if (mediaType) {
-        const preview = thumbnailOf(post);
-        const cover = preview ? `<p><img src="${preview}" alt="" style="max-width:100%;height:auto"></p>` : '';
-        return `${cover}<p><a href="${post.file_url}">视频（${(post.file_size / 1024 / 1024).toFixed(1)} MB）</a></p>`;
+        const poster = preview ? ` poster="${preview}"` : '';
+        const size = (post.file_size / 1024 / 1024).toFixed(1);
+        return (
+            `<p><video width="${post.image_width || 1280}" height="${post.image_height || 720}" controls="controls" ` +
+            `preload="none"${poster} src="${post.file_url}" style="max-width:100%;height:auto;display:block"></video></p>` +
+            `<p><a href="${post.file_url}">视频直链</a>（${size} MB）</p>`
+        );
     }
 
-    const preview = thumbnailOf(post);
     return preview ? `<p><img src="${preview}" alt="" style="max-width:100%;height:auto"></p>` : '';
 };
 
@@ -87,10 +94,20 @@ const toDataItem = (post: DanbooruPost): DataItem => {
     ].filter(Boolean);
 
     const cover = thumbnailOf(post);
-    // A video is not embedded, so it is not advertised as an enclosure either: a reader would
-    // try to fetch the challenge-protected URL and show a broken item.
-    const enclosure = ANIMATED_EXTENSIONS.has(extension) && post.file_url ? post.file_url : cover;
-    const enclosureType = ANIMATED_EXTENSIONS.has(extension) && post.file_url ? 'image/gif' : cover ? 'image/jpeg' : undefined;
+    // Playable media is declared as the enclosure so a reader can start it from the list,
+    // matching the other video routes here; the poster makes a failed start look like a still.
+    const playableGif = ANIMATED_EXTENSIONS.has(extension) && Boolean(post.file_url);
+    const playableVideo = MEDIA_TYPE[extension] && Boolean(post.file_url);
+
+    let enclosure: string | undefined = cover;
+    let enclosureType: string | undefined = cover ? 'image/jpeg' : undefined;
+    if (playableGif) {
+        enclosure = post.file_url;
+        enclosureType = 'image/gif';
+    } else if (playableVideo) {
+        enclosure = post.file_url;
+        enclosureType = MEDIA_TYPE[extension];
+    }
 
     return {
         title,
