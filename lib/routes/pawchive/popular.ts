@@ -5,7 +5,7 @@ import cache from '@/utils/cache';
 import ofetch from '@/utils/ofetch';
 import { parseDate } from '@/utils/parse-date';
 
-import { apiBaseUrl, baseUrl, thumbnailUrl } from './const';
+import { apiBaseUrl, baseUrl, fileUrl, thumbnailUrl } from './const';
 import type { PawchivePost } from './types';
 
 // The site counts a week as the seven days from a reference date and answers a redirect to the
@@ -73,44 +73,88 @@ const parseListing = (html: string): Card[] => {
  * The listing only carries a title and a thumbnail, so the body and the files need the post
  * endpoint. It answers in about 700 bytes, while rendering the post page costs 40-100 KB, and
  * a published post barely changes - hence the cache.
+ *
+ * Entries are refreshed every three hours because a withheld file's signed URL lives for about
+ * six: caching for longer would serve links that have already died.
  */
-const fetchPost = (card: Card): Promise<PawchivePost> => cache.tryGet(`pawchive:popular:post:${card.service}:${card.user}:${card.id}`, () => ofetch<PawchivePost>(`${apiBaseUrl}/${card.service}/user/${card.user}/post/${card.id}`));
+const POST_CACHE_SECONDS = 3 * 60 * 60;
+
+const fetchPost = (card: Card): Promise<PawchivePost> =>
+    cache.tryGet(`pawchive:popular:post:${card.service}:${card.user}:${card.id}`, () => ofetch<PawchivePost>(`${apiBaseUrl}/${card.service}/user/${card.user}/post/${card.id}`), POST_CACHE_SECONDS);
 
 /**
  * The thumbnail host answers every stored file with a stable, long-cached image, which is what
  * makes it usable in a feed: the archive withholds a direct link for some files and hands out a
- * per-request signed URL instead, and that URL expires within days.
+ * short-lived signed URL instead.
  */
 const thumbnailOf = (path: string): string => `${thumbnailUrl}${path}`;
 
-const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'jfif']);
+/**
+ * Direct file link. The archive splits its bytes over numbered media hosts, but the shared host
+ * redirects to whichever one holds a given file, so one URL shape covers them all.
+ */
+const downloadOf = (path: string): string => `${fileUrl}${path}`;
 
-/** Images are embedded from the thumbnail host; anything else is named and left to the post page. */
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'jfif']);
+const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'mkv']);
+const AUDIO_EXTENSIONS = new Set(['mp3', 'm4a', 'ogg', 'wav', 'flac']);
+
+/** MIME type for the media a reader can play inline; images keep the host's own label. */
+const MEDIA_TYPE: Record<string, string> = {
+    mp4: 'video/mp4',
+    webm: 'video/webm',
+    mov: 'video/quicktime',
+    mkv: 'video/x-matroska',
+    mp3: 'audio/mpeg',
+    m4a: 'audio/mp4',
+    ogg: 'audio/ogg',
+    wav: 'audio/wav',
+    flac: 'audio/flac',
+};
+
+/**
+ * One entry per file, mirroring the coserslove video route: media the reader can play is embedded
+ * with its direct URL, everything else becomes a link.
+ *
+ * A `deferred` file has no path: the archive knows of it but has not imported it, so the only
+ * reachable form is a signed URL. That signature is good for about six hours, which is shorter
+ * than this feed's cache, so it is offered as a link rather than embedded - an expired player
+ * looks broken, an expired link is just a link.
+ */
 const renderFiles = (post: PawchivePost): string => {
     const files = [post.file, ...(post.attachments ?? [])];
     const seen = new Set<string>();
-    const images: string[] = [];
-    const others: string[] = [];
+    const blocks: string[] = [];
     for (const file of files) {
         if (!file?.name && !file?.path) {
             continue;
         }
-        const key = file.path ?? file.name;
+        const key = file.path ?? file.name ?? '';
         if (seen.has(key)) {
             continue;
         }
         seen.add(key);
-        // A deferred attachment is known to the archive but not imported yet, so it has no path
-        // and therefore no thumbnail - only a name to show.
-        const extension = (file.path?.split('.').pop() ?? '').toLowerCase();
+        const name = file.name ?? file.path ?? '';
+        const extension = (name.split('.').pop() ?? '').toLowerCase();
+        const direct = file.path ? downloadOf(file.path) : undefined;
+
         if (file.path && IMAGE_EXTENSIONS.has(extension)) {
-            images.push(`<p><img src="${thumbnailOf(file.path)}" alt="${file.name ?? ''}" style="max-width:100%;height:auto"></p>`);
+            blocks.push(`<p><img src="${thumbnailOf(file.path)}" alt="${name}" style="max-width:100%;height:auto"></p>`);
+        } else if (direct && VIDEO_EXTENSIONS.has(extension)) {
+            // Explicit width/height let a reader lay the player out instead of collapsing it; the
+            // inline style then caps the box so it cannot overflow a phone.
+            blocks.push(`<p><video width="1280" height="720" controls="controls" src="${direct}" style="max-width:100%;height:auto;display:block"></video></p>` + `<p><a href="${direct}">视频直链</a> · ${name}</p>`);
+        } else if (direct && AUDIO_EXTENSIONS.has(extension)) {
+            blocks.push(`<p><audio controls="controls" preload="metadata" src="${direct}"></audio></p><p><a href="${direct}">音频直链</a> · ${name}</p>`);
+        } else if (direct) {
+            blocks.push(`<p><a href="${direct}">${name}</a></p>`);
+        } else if (file.temp_url) {
+            blocks.push(`<p><a href="${file.temp_url}">${name}</a>（临时链接，见原帖）</p>`);
         } else {
-            others.push(`<li>${file.name ?? file.path}</li>`);
+            blocks.push(`<p>${name}（尚未导入，见原帖）</p>`);
         }
     }
-    const list = others.length > 0 ? `<p>其他文件（见原帖）</p><ul>${others.join('')}</ul>` : '';
-    return images.join('') + list;
+    return blocks.join('');
 };
 
 /**
@@ -153,9 +197,19 @@ async function handler() {
 
     const items: DataItem[] = posts.map(({ card, post }) => {
         const link = `${baseUrl}/${card.service}/user/${card.user}/post/${card.id}`;
-        const thumbnail = post?.file?.path ? thumbnailOf(post.file.path) : undefined;
         const body = post ? renderFiles(post) : '';
         const content = post?.content && post.content !== '<p></p>' ? post.content : '';
+
+        const cover = post?.file?.path ? thumbnailOf(post.file.path) : undefined;
+        const mainPath = post?.file?.path;
+        const mainExtension = (mainPath?.split('.').pop() ?? '').toLowerCase();
+
+        // The cover is always an image; a post whose main file is media should still expose that
+        // media as the enclosure, so a reader can play it straight from the list.
+        const mainType = mainPath ? MEDIA_TYPE[mainExtension] : undefined;
+        const enclosure = mainPath && mainType ? downloadOf(mainPath) : cover;
+        const enclosureType = mainPath && mainType ? mainType : cover ? 'image/webp' : undefined;
+
         return {
             title: post?.title || 'Untitled Post',
             // The ranking is deliberately not part of the guid: a post that climbs the chart
@@ -163,10 +217,10 @@ async function handler() {
             guid: `pawchive:${card.service}:${card.user}:post:${card.id}`,
             link,
             description: `${content}${body}<p><a href="${link}">查看原帖</a></p>`,
-            image: thumbnail,
+            image: cover,
             pubDate: post?.published ? parseDate(post.published) : undefined,
-            enclosure_url: thumbnail,
-            enclosure_type: thumbnail ? 'image/webp' : undefined,
+            enclosure_url: enclosure,
+            enclosure_type: enclosureType,
         };
     });
 
