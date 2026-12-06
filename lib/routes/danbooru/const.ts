@@ -2,13 +2,13 @@ export const baseUrl = 'https://danbooru.donmai.us';
 export const apiUrl = `${baseUrl}/posts.json`;
 
 /**
- * The smallest thumbnail the CDN publishes.
+ * The middle of the two thumbnail sizes the CDN publishes.
  *
- * Only two sizes exist - `180x180` and `360x360` - and both are single-frame JPEG; there is no
- * downscaled animation. So this is used for covers and stills, while an animated GIF has to keep
- * pointing at its original file.
+ * Only `180x180` and `360x360` exist, both single-frame JPEG, and neither is animated. Any
+ * reader-embedded media therefore has to come from these: a request carrying a browser user agent
+ * for `original/*.gif` or `original/*.mp4` is answered with a Cloudflare challenge.
  */
-export const THUMBNAIL_SIZE = '180x180';
+export const THUMBNAIL_SIZE = '360x360';
 
 /**
  * The site sits behind Cloudflare, which answers the randomised browser fingerprint RSSHub

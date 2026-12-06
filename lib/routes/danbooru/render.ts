@@ -10,13 +10,24 @@ const MEDIA_TYPE: Record<string, string> = {
     webm: 'video/webm',
 };
 
+/** Short badge naming the kind of media, so a reader can tell entries apart at a glance. */
+const KIND: Record<string, string> = {
+    gif: 'GIF',
+    mp4: 'VIDEO',
+    webm: 'VIDEO',
+};
+
 const extensionOf = (post: DanbooruPost): string => (post.file_ext ?? '').toLowerCase();
 
+const kindOf = (post: DanbooruPost): string => KIND[extensionOf(post)] ?? 'IMAGE';
+
 /**
- * The smallest thumbnail the site publishes: `180x180`, a few kilobytes.
+ * The thumbnail, used for covers and for every entry body.
  *
- * It is used for covers and for stills. A cover never needs to be large - it is a list preview -
- * and the reader downloads every one of them on each refresh.
+ * The original file is never embedded: the CDN answers a request that carries a browser user
+ * agent for `original/*.gif` and `original/*.mp4` with a Cloudflare challenge, so a reader shows
+ * a broken image, while the same URL downloads fine without one. `THUMBNAIL_SIZE` is the middle
+ * of the two published sizes - sharp enough to read, small enough to load on every refresh.
  */
 const thumbnailOf = (post: DanbooruPost): string | undefined => {
     const md5 = post.file_url?.match(/\/([0-9a-f]{32})\./)?.[1];
@@ -28,42 +39,30 @@ const thumbnailOf = (post: DanbooruPost): string | undefined => {
 };
 
 /**
- * The body. Animations keep their original bytes because nothing else on the CDN is animated -
- * every narrower size is a single-frame JPEG, which is why a GIF must not be pointed at one.
+ * The body: the thumbnail, then a link to the original file when there is one.
  *
- * Videos keep the same shape as the other routes in this instance (a `<video>` with a `poster`),
- * but the CDN answers any request carrying a browser user agent for `original/*.mp4` with a
- * Cloudflare challenge - regardless of referer - so the player may fail to start. The poster
- * keeps a failure from showing as a broken image, and the link beside it always works: opening
- * it hands the URL to the browser, which is what makes playback succeed there.
- *
- * Stills use the smallest thumbnail, and any post whose file is withheld is only linked.
+ * A thumbnail is a still, so an animation loses its movement - that is the accepted trade for a
+ * feed that loads instantly and never shows a broken frame. The link is what plays it.
  */
 const renderMedia = (post: DanbooruPost, link: string): string => {
-    const extension = extensionOf(post);
+    const preview = thumbnailOf(post);
 
     if (!post.file_url) {
         return `<p><a href="${link}">原帖</a>（该文件未公开提供，请到原页面查看）</p>`;
     }
 
-    const preview = thumbnailOf(post);
+    const extension = extensionOf(post);
+    const kind = kindOf(post);
+    const image = preview ? `<p><img src="${preview}" alt="" style="max-width:100%;height:auto"></p>` : '';
 
     if (ANIMATED_EXTENSIONS.has(extension)) {
-        return `<p><img src="${post.file_url}" alt="" style="max-width:100%;height:auto"></p>`;
+        return `${image}<p><a href="${post.file_url}">${kind} 动图原文件</a>（${(post.file_size / 1024 / 1024).toFixed(1)} MB）</p>`;
     }
 
-    const mediaType = MEDIA_TYPE[extension];
-    if (mediaType) {
-        const poster = preview ? ` poster="${preview}"` : '';
-        const size = (post.file_size / 1024 / 1024).toFixed(1);
-        return (
-            `<p><video width="${post.image_width || 1280}" height="${post.image_height || 720}" controls="controls" ` +
-            `preload="none"${poster} src="${post.file_url}" style="max-width:100%;height:auto;display:block"></video></p>` +
-            `<p><a href="${post.file_url}">视频直链</a>（${size} MB）</p>`
-        );
+    if (Object.hasOwn(MEDIA_TYPE, extension)) {
+        return `${image}<p><a href="${post.file_url}">${kind} 原视频</a>（${(post.file_size / 1024 / 1024).toFixed(1)} MB）</p>`;
     }
-
-    return preview ? `<p><img src="${preview}" alt="" style="max-width:100%;height:auto"></p>` : '';
+    return `${image}<p><a href="${post.file_url}">原图</a>（${(post.file_size / 1024 / 1024).toFixed(1)} MB）</p>`;
 };
 
 /** Tag lists are space separated; the first few are enough for a caption. */
@@ -72,8 +71,8 @@ const tagList = (value: string | undefined, count: number): string[] => (value ?
 /**
  * One feed item.
  *
- * The cover is always the smallest thumbnail. A playable file is still declared as the enclosure
- * so a reader that understands video can offer it, but only when the CDN will serve it.
+ * The title stays short - a kind badge and the artist, falling back to the character and then
+ * the copyright - because the tag lists belong in the body, not in a list preview.
  */
 const toDataItem = (post: DanbooruPost): DataItem => {
     const link = `${baseUrl}/posts/${post.id}`;
@@ -83,8 +82,8 @@ const toDataItem = (post: DanbooruPost): DataItem => {
     const characters = tagList(post.tag_string_character, 3);
     const copyrights = tagList(post.tag_string_copyright, 3);
 
-    // The title names the work, never the numeric id: the id is already the guid and the link.
-    const title = [...characters, ...copyrights, ...artists].join(' / ') || `post ${post.id}`;
+    const subject = artists[0] || characters[0] || copyrights[0] || `post ${post.id}`;
+    const title = `${kindOf(post)} · ${subject}`;
 
     const details = [
         artists.length ? `Artist: ${artists.join(', ')}` : '',
@@ -94,20 +93,6 @@ const toDataItem = (post: DanbooruPost): DataItem => {
     ].filter(Boolean);
 
     const cover = thumbnailOf(post);
-    // Playable media is declared as the enclosure so a reader can start it from the list,
-    // matching the other video routes here; the poster makes a failed start look like a still.
-    const playableGif = ANIMATED_EXTENSIONS.has(extension) && Boolean(post.file_url);
-    const playableVideo = MEDIA_TYPE[extension] && Boolean(post.file_url);
-
-    let enclosure: string | undefined = cover;
-    let enclosureType: string | undefined = cover ? 'image/jpeg' : undefined;
-    if (playableGif) {
-        enclosure = post.file_url;
-        enclosureType = 'image/gif';
-    } else if (playableVideo) {
-        enclosure = post.file_url;
-        enclosureType = MEDIA_TYPE[extension];
-    }
 
     return {
         title,
@@ -120,8 +105,9 @@ const toDataItem = (post: DanbooruPost): DataItem => {
         pubDate: post.created_at ? new Date(post.created_at) : undefined,
         author: artists[0] || undefined,
         category: ['danbooru', extension, post.rating],
-        enclosure_url: enclosure,
-        enclosure_type: enclosureType,
+        // Only the thumbnail is ever declared: the original is challenge-protected to a reader.
+        enclosure_url: cover,
+        enclosure_type: cover ? 'image/jpeg' : undefined,
     };
 };
 
