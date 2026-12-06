@@ -23,11 +23,7 @@ const CACHE_SECONDS = 10 * 60;
  * honest user agent: the randomised browser fingerprint RSSHub sends by default is challenged.
  */
 const fetchSource = (tags: string, limit: number): Promise<DanbooruPost[]> =>
-    cache.tryGet(
-        `danbooru:merged:${tags}`,
-        () => ofetch<DanbooruPost[]>(`${apiUrl}?tags=${tags.split(' ').join('+')}&limit=${limit}`, { headers: { ...HEADERS } }),
-        CACHE_SECONDS
-    ) as Promise<DanbooruPost[]>;
+    cache.tryGet(`danbooru:merged:${tags}`, () => ofetch<DanbooruPost[]>(`${apiUrl}?tags=${tags.split(' ').join('+')}&limit=${limit}`, { headers: { ...HEADERS } }), CACHE_SECONDS) as Promise<DanbooruPost[]>;
 
 async function handler(ctx: Context) {
     const limit = Number(ctx.req.query('limit')) || PER_SOURCE_LIMIT;
