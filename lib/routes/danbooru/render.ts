@@ -65,9 +65,12 @@ const renderMedia = (post: DanbooruPost, link: string): string => {
     const poster = still && canDownscale(post.file_url) ? proxyImage(still) : undefined;
 
     if (kind === 'video') {
-        // Mirrors the twitthub route exactly, including how the links are grouped: one <p> with
-        // the file link and the post link joined by a separator, then one metadata line.
-        return `${videoTag(post.file_url, poster)}<p><a href="${post.file_url}">原视频</a> · <a href="${link}">查看原帖</a></p><p>${formatBytes(post.file_size)}</p>`;
+        // The post page leads, the raw file follows. A reader's own app decides what to do with a
+        // link, and a URL ending in `.mp4` is handed to the system video player - the photo
+        // gallery, on a phone - which leaves the reader. A post URL opens inside the reader's
+        // browser, and that page already carries the site's own player, so playback happens
+        // where the user is rather than somewhere else.
+        return `${videoTag(post.file_url, poster)}<p><a href="${link}">在原帖播放</a> · <a href="${post.file_url}">视频直链</a></p><p>${formatBytes(post.file_size)}</p>`;
     }
 
     const label = kind === 'animation' ? 'GIF 动图原文件' : '原图';
