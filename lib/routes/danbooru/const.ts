@@ -4,10 +4,12 @@ export const apiUrl = `${baseUrl}/posts.json`;
 /**
  * The size used for stills and covers.
  *
- * The site serves `180x180`, `360x360` and `720x720`; only the last is WebP. All three are
- * single-frame, so an animation shown at any of them is a still.
+ * The site publishes `180x180` and `360x360` as JPEG, and `720x720` as WebP - the last one is
+ * four times the pixels of the middle size for a couple of kilobytes more, so it is the one used
+ * here. None of them animate, so a GIF shown at any of these is a still.
  */
-export const THUMBNAIL_SIZE = '360x360';
+export const THUMBNAIL_SIZE = '720x720';
+export const THUMBNAIL_EXT = 'webp';
 
 /**
  * Image proxy for anything embedded in a feed item.

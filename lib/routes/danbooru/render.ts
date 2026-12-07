@@ -1,6 +1,6 @@
 import type { DataItem } from '@/types';
 
-import { baseUrl, proxyImage, THUMBNAIL_SIZE } from './const';
+import { baseUrl, proxyImage, THUMBNAIL_EXT, THUMBNAIL_SIZE } from './const';
 import type { DanbooruPost } from './types';
 
 const ANIMATED_EXTENSIONS = new Set(['gif']);
@@ -28,12 +28,13 @@ const md5Of = (post: DanbooruPost): string | undefined => post.file_url?.match(/
  * A still of the post.
  *
  * Built from the md5 rather than read off `large_file_url`, because the site reports a sample
- * even for animations and that sample is a single frame.
+ * even for animations and that sample is a single frame. The `720x720` variant is WebP, the
+ * smaller ones are JPEG, hence the separate extension.
  */
 const thumbnailOf = (post: DanbooruPost): string | undefined => {
     const md5 = md5Of(post);
     if (md5) {
-        return `https://cdn.donmai.us/${THUMBNAIL_SIZE}/${md5.slice(0, 2)}/${md5.slice(2, 4)}/${md5}.jpg`;
+        return `https://cdn.donmai.us/${THUMBNAIL_SIZE}/${md5.slice(0, 2)}/${md5.slice(2, 4)}/${md5}.${THUMBNAIL_EXT}`;
     }
     // The site withholds file_url on some posts, and then only its own preview URL is left.
     return post.preview_file_url || undefined;
