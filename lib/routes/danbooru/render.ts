@@ -55,7 +55,7 @@ const inlineImage = (post: DanbooruPost): string => {
  * challenge the player's own request, so the poster keeps a failure from looking broken and the
  * link underneath always opens.
  */
-const renderMedia = (post: DanbooruPost, link: string): string => {
+const renderMedia = (post: DanbooruPost, link: string, origin: string): string => {
     if (!post.file_url) {
         return `<p><a href="${link}">原帖</a>（该文件未公开提供，请到原页面查看）</p>`;
     }
@@ -65,19 +65,26 @@ const renderMedia = (post: DanbooruPost, link: string): string => {
     const poster = still && canDownscale(post.file_url) ? proxyImage(still) : undefined;
 
     if (kind === 'video') {
-        // The post page leads, the raw file follows. A reader's own app decides what to do with a
+        // The player page leads, the raw file follows. A reader's app decides what to do with a
         // link, and a URL ending in `.mp4` is handed to the system video player - the photo
-        // gallery, on a phone - which leaves the reader. A post URL opens inside the reader's
-        // browser, and that page already carries the site's own player, so playback happens
-        // where the user is rather than somewhere else.
-        return `${videoTag(post.file_url, poster)}<p><a href="${link}">在原帖播放</a> · <a href="${post.file_url}">视频直链</a></p><p>${formatBytes(post.file_size)}</p>`;
+        // gallery, on a phone - which leaves the reader. The play page is ordinary HTML, so it
+        // opens inside the reader's browser and shows nothing but the video.
+        const playLink = playUrl(origin, post.id);
+        return `${videoTag(post.file_url, poster)}<p><a href="${playLink}">播放</a> · <a href="${post.file_url}">视频直链</a></p><p>${formatBytes(post.file_size)}</p>`;
     }
 
     const label = kind === 'animation' ? 'GIF 动图原文件' : '原图';
     return `${inlineImage(post)}<p><a href="${post.file_url}">${label}</a>（${formatBytes(post.file_size)}）</p>`;
 };
 
-/** Tag lists are space separated; the first few are enough for a caption. */
+/**
+ * The absolute URL of this instance's player page for a post.
+ *
+ * Built from the request's own origin: a reader addresses the instance it fetched the feed from,
+ * which may be a deployment or a local dev server, and a bare path would be resolved against the
+ * reader's site instead.
+ */
+const playUrl = (origin: string, id: number): string => `${origin}/danbooru/play/${id}`;
 const tagList = (value: string | undefined, count: number): string[] => (value ?? '').split(' ').filter(Boolean).slice(0, count);
 
 /**
@@ -86,7 +93,7 @@ const tagList = (value: string | undefined, count: number): string[] => (value ?
  * The title stays short - a kind badge and the artist, falling back to the character and then
  * the copyright - because the tag lists belong in the body, not in a list preview.
  */
-const toDataItem = (post: DanbooruPost): DataItem => {
+const toDataItem = (post: DanbooruPost, origin: string): DataItem => {
     const link = `${baseUrl}/posts/${post.id}`;
     const extension = extensionOf(post);
 
@@ -122,7 +129,7 @@ const toDataItem = (post: DanbooruPost): DataItem => {
         link,
         // The post link already sits inside the media block for a video, so the footer only
         // repeats it for the entries that do not carry one.
-        description: `${renderMedia(post, link)}<p>${details.join('<br>')}</p>${isVideo ? '' : `<p><a href="${link}">查看原帖</a></p>`}`,
+        description: `${renderMedia(post, link, origin)}<p>${details.join('<br>')}</p>${isVideo ? '' : `<p><a href="${link}">查看原帖</a></p>`}`,
         image: cover,
         pubDate: post.created_at ? new Date(post.created_at) : undefined,
         author: artists[0] || undefined,

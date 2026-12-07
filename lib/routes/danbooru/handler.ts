@@ -54,7 +54,10 @@ async function handler(ctx: Context) {
         }
     }
 
-    const items: DataItem[] = posts.map((post) => toDataItem(post));
+    // The player page is addressed on this instance, so the origin has to come from the request:
+    // a reader resolves links against the host it fetched the feed from.
+    const origin = new URL(ctx.req.url).origin;
+    const items: DataItem[] = posts.map((post) => toDataItem(post, origin));
 
     return {
         title: 'Danbooru - GIFs, ranked and video',
