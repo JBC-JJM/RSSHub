@@ -120,6 +120,13 @@ const toDataItem = (post: DanbooruPost): DataItem => {
     const still = thumbnailOf(post);
     const cover = still ? proxyImage(still) : undefined;
 
+    // A video entry has to advertise itself as one, the way the twitthub route does: the
+    // enclosure must point at the mp4 with a video type and a media:content element must
+    // accompany it, or a reader files the entry as a picture and never offers a player. The
+    // proxied still is only the poster.
+    const mediaType = Object.hasOwn(MEDIA_TYPE, extension) ? MEDIA_TYPE[extension] : undefined;
+    const isVideo = Boolean(mediaType) && Boolean(post.file_url);
+
     return {
         title,
         // A post id is stable and unique, so a post that appears in two source lists collapses
@@ -131,9 +138,15 @@ const toDataItem = (post: DanbooruPost): DataItem => {
         pubDate: post.created_at ? new Date(post.created_at) : undefined,
         author: artists[0] || undefined,
         category: ['danbooru', extension, post.rating],
-        // The cover is a proxied still; the site's own URLs are not handed to a reader.
-        enclosure_url: cover,
-        enclosure_type: cover ? 'image/jpeg' : undefined,
+        enclosure_url: isVideo ? post.file_url : cover,
+        enclosure_type: isVideo ? mediaType : cover ? 'image/jpeg' : undefined,
+        media:
+            isVideo && post.file_url && mediaType
+                ? {
+                      content: { url: post.file_url, type: mediaType, medium: 'video' },
+                      ...(cover && { thumbnail: { url: cover } }),
+                  }
+                : undefined,
     };
 };
 
