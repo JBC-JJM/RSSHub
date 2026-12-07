@@ -79,12 +79,14 @@ const renderMedia = (post: DanbooruPost, link: string): string => {
     }
 
     if (Object.hasOwn(MEDIA_TYPE, extension)) {
-        // Kept byte-for-byte in step with the twitthub route, so a reader that lays out that
-        // feed's players lays this one out the same way: fixed attributes, poster, inline cap.
+        // Mirrors the twitthub route exactly, including how the links are grouped: one <p> with
+        // the file link and the post link joined by a separator, then one metadata line. A reader
+        // that lays that feed out has no reason to treat this differently.
         const poster = still ? ` poster="${proxyImage(still)}"` : '';
         return (
             `<video width="1280" height="720" controls="controls"${poster} src="${post.file_url}" style="max-width:100%;height:auto;display:block"></video>` +
-            `<p><a href="${post.file_url}">原视频</a></p><p>${size} MB · <a href="${link}">查看原帖</a></p>`
+            `<p><a href="${post.file_url}">原视频</a> · <a href="${link}">查看原帖</a></p>` +
+            `<p>${size} MB</p>`
         );
     }
 
@@ -134,7 +136,9 @@ const toDataItem = (post: DanbooruPost): DataItem => {
         // into one entry in the reader instead of being delivered twice.
         guid: `danbooru:post:${post.id}`,
         link,
-        description: `${renderMedia(post, link)}<p>${details.join('<br>')}</p><p><a href="${link}">查看原帖</a></p>`,
+        // The post link already sits inside the media block for a video, so the footer only
+        // repeats it for the entries that do not carry one.
+        description: `${renderMedia(post, link)}<p>${details.join('<br>')}</p>${isVideo ? '' : `<p><a href="${link}">查看原帖</a></p>`}`,
         image: cover,
         pubDate: post.created_at ? new Date(post.created_at) : undefined,
         author: artists[0] || undefined,
