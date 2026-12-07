@@ -2,13 +2,24 @@ export const baseUrl = 'https://danbooru.donmai.us';
 export const apiUrl = `${baseUrl}/posts.json`;
 
 /**
- * The middle of the two thumbnail sizes the CDN publishes.
+ * The size used for stills and covers.
  *
- * Only `180x180` and `360x360` exist, both single-frame JPEG, and neither is animated. Any
- * reader-embedded media therefore has to come from these: a request carrying a browser user agent
- * for `original/*.gif` or `original/*.mp4` is answered with a Cloudflare challenge.
+ * The site serves `180x180`, `360x360` and `720x720`; only the last is WebP. All three are
+ * single-frame, so an animation shown at any of them is a still.
  */
 export const THUMBNAIL_SIZE = '360x360';
+
+/**
+ * Image proxy for anything embedded in a feed item.
+ *
+ * The CDN answers a request that carries a browser user agent - which is what every reader sends
+ * - with a Cloudflare challenge, so a hot-linked image renders as a broken frame. Photon is used
+ * because weserv, the proxy the coserslove routes use, rejects the whole `.us` TLD.
+ */
+export const IMAGE_PROXY = 'https://i0.wp.com/';
+
+/** Wrap an absolute CDN URL so a reader can actually fetch it. */
+export const proxyImage = (url: string): string => `${IMAGE_PROXY}${url.replace(/^https?:\/\//, '')}`;
 
 /**
  * The site sits behind Cloudflare, which answers the randomised browser fingerprint RSSHub

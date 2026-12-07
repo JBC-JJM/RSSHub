@@ -1,6 +1,6 @@
 import type { DataItem } from '@/types';
 
-import { baseUrl, THUMBNAIL_SIZE } from './const';
+import { baseUrl, proxyImage, THUMBNAIL_SIZE } from './const';
 import type { DanbooruPost } from './types';
 
 const ANIMATED_EXTENSIONS = new Set(['gif']);
@@ -21,16 +21,17 @@ const extensionOf = (post: DanbooruPost): string => (post.file_ext ?? '').toLowe
 
 const kindOf = (post: DanbooruPost): string => KIND[extensionOf(post)] ?? 'IMAGE';
 
+/** The `md5` the CDN paths are built from. */
+const md5Of = (post: DanbooruPost): string | undefined => post.file_url?.match(/\/([0-9a-f]{32})\./)?.[1];
+
 /**
- * The thumbnail, used for covers and for every entry body.
+ * A still of the post.
  *
- * The original file is never embedded: the CDN answers a request that carries a browser user
- * agent for `original/*.gif` and `original/*.mp4` with a Cloudflare challenge, so a reader shows
- * a broken image, while the same URL downloads fine without one. `THUMBNAIL_SIZE` is the middle
- * of the two published sizes - sharp enough to read, small enough to load on every refresh.
+ * Built from the md5 rather than read off `large_file_url`, because the site reports a sample
+ * even for animations and that sample is a single frame.
  */
 const thumbnailOf = (post: DanbooruPost): string | undefined => {
-    const md5 = post.file_url?.match(/\/([0-9a-f]{32})\./)?.[1];
+    const md5 = md5Of(post);
     if (md5) {
         return `https://cdn.donmai.us/${THUMBNAIL_SIZE}/${md5.slice(0, 2)}/${md5.slice(2, 4)}/${md5}.jpg`;
     }
@@ -39,30 +40,53 @@ const thumbnailOf = (post: DanbooruPost): string | undefined => {
 };
 
 /**
- * The body: the thumbnail, then a link to the original file when there is one.
+ * The small inline still.
  *
- * A thumbnail is a still, so an animation loses its movement - that is the accepted trade for a
- * feed that loads instantly and never shows a broken frame. The link is what plays it.
+ * Every embedded image goes through the proxy: the CDN answers a browser user agent - what every
+ * reader sends - with a Cloudflare challenge, so a hot-linked image renders as a broken frame and
+ * the entry collapses to a bare link.
+ */
+const inlineImage = (post: DanbooruPost, label: string): string => {
+    const still = thumbnailOf(post);
+    if (!still) {
+        return '';
+    }
+    const caption = label ? `<figcaption>${label}</figcaption>` : '';
+    return `<figure style="margin:0 0 .5em"><img src="${proxyImage(still)}" alt="" style="max-width:100%;height:auto;display:block">${caption}</figure>`;
+};
+
+/**
+ * The body of an entry, mirroring the coserslove routes: pictures are shown, animations are shown
+ * as their still, and a video gets a real player with the still as its poster.
+ *
+ * A video is not proxied - Photon only handles images - so the player fetches the mp4 directly.
+ * That request carries a browser user agent and may be challenged; the poster keeps a failure
+ * from looking broken, and the link underneath always opens.
  */
 const renderMedia = (post: DanbooruPost, link: string): string => {
-    const preview = thumbnailOf(post);
+    const extension = extensionOf(post);
 
     if (!post.file_url) {
         return `<p><a href="${link}">原帖</a>（该文件未公开提供，请到原页面查看）</p>`;
     }
 
-    const extension = extensionOf(post);
-    const kind = kindOf(post);
-    const image = preview ? `<p><img src="${preview}" alt="" style="max-width:100%;height:auto"></p>` : '';
+    const size = (post.file_size / 1024 / 1024).toFixed(1);
+    const still = thumbnailOf(post);
 
     if (ANIMATED_EXTENSIONS.has(extension)) {
-        return `${image}<p><a href="${post.file_url}">${kind} 动图原文件</a>（${(post.file_size / 1024 / 1024).toFixed(1)} MB）</p>`;
+        return `${inlineImage(post, '')}<p><a href="${post.file_url}">GIF 动图原文件</a>（${size} MB）</p>`;
     }
 
     if (Object.hasOwn(MEDIA_TYPE, extension)) {
-        return `${image}<p><a href="${post.file_url}">${kind} 原视频</a>（${(post.file_size / 1024 / 1024).toFixed(1)} MB）</p>`;
+        const poster = still ? ` poster="${proxyImage(still)}"` : '';
+        return (
+            `<p><video width="${post.image_width || 1280}" height="${post.image_height || 720}" controls="controls" preload="none"` +
+            `${poster} src="${post.file_url}" style="max-width:100%;height:auto;display:block"></video></p>` +
+            `<p><a href="${post.file_url}">VIDEO 原视频</a>（${size} MB）</p>`
+        );
     }
-    return `${image}<p><a href="${post.file_url}">原图</a>（${(post.file_size / 1024 / 1024).toFixed(1)} MB）</p>`;
+
+    return `${inlineImage(post, '')}<p><a href="${post.file_url}">原图</a>（${size} MB）</p>`;
 };
 
 /** Tag lists are space separated; the first few are enough for a caption. */
@@ -92,7 +116,8 @@ const toDataItem = (post: DanbooruPost): DataItem => {
         `Rating: ${post.rating}`,
     ].filter(Boolean);
 
-    const cover = thumbnailOf(post);
+    const still = thumbnailOf(post);
+    const cover = still ? proxyImage(still) : undefined;
 
     return {
         title,
@@ -105,7 +130,7 @@ const toDataItem = (post: DanbooruPost): DataItem => {
         pubDate: post.created_at ? new Date(post.created_at) : undefined,
         author: artists[0] || undefined,
         category: ['danbooru', extension, post.rating],
-        // Only the thumbnail is ever declared: the original is challenge-protected to a reader.
+        // The cover is a proxied still; the site's own URLs are not handed to a reader.
         enclosure_url: cover,
         enclosure_type: cover ? 'image/jpeg' : undefined,
     };
