@@ -79,11 +79,12 @@ const renderMedia = (post: DanbooruPost, link: string): string => {
     }
 
     if (Object.hasOwn(MEDIA_TYPE, extension)) {
+        // Kept byte-for-byte in step with the twitthub route, so a reader that lays out that
+        // feed's players lays this one out the same way: fixed attributes, poster, inline cap.
         const poster = still ? ` poster="${proxyImage(still)}"` : '';
         return (
-            `<p><video width="${post.image_width || 1280}" height="${post.image_height || 720}" controls="controls" preload="none"` +
-            `${poster} src="${post.file_url}" style="max-width:100%;height:auto;display:block"></video></p>` +
-            `<p><a href="${post.file_url}">VIDEO 原视频</a>（${size} MB）</p>`
+            `<video width="1280" height="720" controls="controls"${poster} src="${post.file_url}" style="max-width:100%;height:auto;display:block"></video>` +
+            `<p><a href="${post.file_url}">原视频</a></p><p>${size} MB · <a href="${link}">查看原帖</a></p>`
         );
     }
 
