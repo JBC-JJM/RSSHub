@@ -95,10 +95,14 @@ const fetchPost = (card: Card): Promise<PawchivePost> =>
 const thumbnailOf = (path: string): string => `${thumbnailUrl}${path}`;
 
 /**
- * Direct file link. The archive splits its bytes over numbered media hosts, but the shared host
- * redirects to whichever one holds a given file, so one URL shape covers them all.
+ * Direct file link.
+ *
+ * The archive splits its bytes over numbered media hosts and `file.pawchive.pw` only redirects to
+ * one, keeping the path. That redirect is invisible to a browser but not to every image proxy a
+ * reader may route through - several do not follow it and show a broken frame - so the real host
+ * is used when the API reports it and the shared host is only the fallback.
  */
-const downloadOf = (path: string): string => `${fileUrl}${path}`;
+const downloadOf = (path: string, server?: string): string => (server ? `${server}/data${path}` : `${fileUrl}${path}`);
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'jfif']);
 // A GIF is very likely animated, and the thumbnail host would serve only its first frame.
@@ -143,12 +147,12 @@ const renderFiles = (post: PawchivePost): string => {
         seen.add(key);
         const name = file.name ?? file.path ?? '';
         const extension = (name.split('.').pop() ?? '').toLowerCase();
-        const direct = file.path ? downloadOf(file.path) : undefined;
+        const direct = file.path ? downloadOf(file.path, file.server) : undefined;
 
         if (file.path && ANIMATED_EXTENSIONS.has(extension)) {
             // An animated GIF has to come from the file host: the thumbnail host keeps the first
             // frame only, which is why a still would appear where an animation belongs.
-            blocks.push(`<p><img src="${downloadOf(file.path)}" alt="${name}" style="max-width:100%;height:auto"></p>`);
+            blocks.push(`<p><img src="${downloadOf(file.path, file.server)}" alt="${name}" style="max-width:100%;height:auto"></p>`);
         } else if (file.path && IMAGE_EXTENSIONS.has(extension)) {
             blocks.push(`<p><img src="${thumbnailOf(file.path)}" alt="${name}" style="max-width:100%;height:auto"></p>`);
         } else if (direct && VIDEO_EXTENSIONS.has(extension)) {
@@ -212,16 +216,17 @@ async function handler() {
         const content = post?.content && post.content !== '<p></p>' ? post.content : '';
 
         const mainPath = post?.file?.path;
+        const mainServer = post?.file?.server;
         const mainExtension = (mainPath?.split('.').pop() ?? '').toLowerCase();
         const mainIsAnimated = Boolean(mainPath) && ANIMATED_EXTENSIONS.has(mainExtension);
 
         // The cover keeps its animation: a thumbnail would reduce it to the first frame.
-        const cover = mainPath ? (mainIsAnimated ? downloadOf(mainPath) : thumbnailOf(mainPath)) : undefined;
+        const cover = mainPath ? (mainIsAnimated ? downloadOf(mainPath, mainServer) : thumbnailOf(mainPath)) : undefined;
 
         // A post whose main file is media should expose that media as the enclosure, so a reader
         // can play it straight from the list; the cover labels itself otherwise.
         const mainType = mainPath ? MEDIA_TYPE[mainExtension] : undefined;
-        const enclosure = mainPath && mainType ? downloadOf(mainPath) : cover;
+        const enclosure = mainPath && mainType ? downloadOf(mainPath, mainServer) : cover;
         const enclosureType = mainPath && mainType ? mainType : mainPath && mainIsAnimated ? 'image/gif' : cover ? 'image/webp' : undefined;
 
         return {
