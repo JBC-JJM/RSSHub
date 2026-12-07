@@ -2,6 +2,7 @@ import pMap from 'p-map';
 
 import type { DataItem, Route } from '@/types';
 import cache from '@/utils/cache';
+import { audioTag, imageTag, mediaKindOf, mimeTypeOf, videoTag } from '@/utils/media';
 import ofetch from '@/utils/ofetch';
 import { parseDate } from '@/utils/parse-date';
 
@@ -104,28 +105,12 @@ const thumbnailOf = (path: string): string => `${thumbnailUrl}${path}`;
  */
 const downloadOf = (path: string, server?: string): string => (server ? `${server}/data${path}` : `${fileUrl}${path}`);
 
-const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'jfif']);
-// A GIF is very likely animated, and the thumbnail host would serve only its first frame.
-const ANIMATED_EXTENSIONS = new Set(['gif']);
-const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'mkv']);
-const AUDIO_EXTENSIONS = new Set(['mp3', 'm4a', 'ogg', 'wav', 'flac']);
-
-/** MIME type for the media a reader can play inline; images keep the host's own label. */
-const MEDIA_TYPE: Record<string, string> = {
-    mp4: 'video/mp4',
-    webm: 'video/webm',
-    mov: 'video/quicktime',
-    mkv: 'video/x-matroska',
-    mp3: 'audio/mpeg',
-    m4a: 'audio/mp4',
-    ogg: 'audio/ogg',
-    wav: 'audio/wav',
-    flac: 'audio/flac',
-};
-
 /**
  * One entry per file, mirroring the coserslove video route: media the reader can play is embedded
  * with its direct URL, everything else becomes a link.
+ *
+ * The file kind comes from the shared media helpers, not from a local table, so this route and the
+ * others in this instance cannot drift apart on what counts as an animation.
  *
  * A `deferred` file has no path: the archive knows of it but has not imported it, so the only
  * reachable form is a signed URL. That signature is good for about six hours, which is shorter
@@ -146,21 +131,19 @@ const renderFiles = (post: PawchivePost): string => {
         }
         seen.add(key);
         const name = file.name ?? file.path ?? '';
-        const extension = (name.split('.').pop() ?? '').toLowerCase();
+        const kind = mediaKindOf(name);
         const direct = file.path ? downloadOf(file.path, file.server) : undefined;
 
-        if (file.path && ANIMATED_EXTENSIONS.has(extension)) {
-            // An animated GIF has to come from the file host: the thumbnail host keeps the first
+        if (file.path && kind === 'animation') {
+            // An animated file has to come from the file host: the thumbnail host keeps the first
             // frame only, which is why a still would appear where an animation belongs.
-            blocks.push(`<p><img src="${downloadOf(file.path, file.server)}" alt="${name}" style="max-width:100%;height:auto"></p>`);
-        } else if (file.path && IMAGE_EXTENSIONS.has(extension)) {
-            blocks.push(`<p><img src="${thumbnailOf(file.path)}" alt="${name}" style="max-width:100%;height:auto"></p>`);
-        } else if (direct && VIDEO_EXTENSIONS.has(extension)) {
-            // Explicit width/height let a reader lay the player out instead of collapsing it; the
-            // inline style then caps the box so it cannot overflow a phone.
-            blocks.push(`<p><video width="1280" height="720" controls="controls" src="${direct}" style="max-width:100%;height:auto;display:block"></video></p>` + `<p><a href="${direct}">视频直链</a> · ${name}</p>`);
-        } else if (direct && AUDIO_EXTENSIONS.has(extension)) {
-            blocks.push(`<p><audio controls="controls" preload="metadata" src="${direct}"></audio></p><p><a href="${direct}">音频直链</a> · ${name}</p>`);
+            blocks.push(imageTag(direct ?? `${fileUrl}${file.path}`, name));
+        } else if (file.path && kind === 'image') {
+            blocks.push(imageTag(thumbnailOf(file.path), name));
+        } else if (direct && kind === 'video') {
+            blocks.push(`${videoTag(direct)}<p><a href="${direct}">视频直链</a> · ${name}</p>`);
+        } else if (direct && kind === 'audio') {
+            blocks.push(`${audioTag(direct)}<p><a href="${direct}">音频直链</a> · ${name}</p>`);
         } else if (direct) {
             blocks.push(`<p><a href="${direct}">${name}</a></p>`);
         } else if (file.temp_url) {
@@ -217,17 +200,16 @@ async function handler() {
 
         const mainPath = post?.file?.path;
         const mainServer = post?.file?.server;
-        const mainExtension = (mainPath?.split('.').pop() ?? '').toLowerCase();
-        const mainIsAnimated = Boolean(mainPath) && ANIMATED_EXTENSIONS.has(mainExtension);
+        const mainKind = mediaKindOf(mainPath);
 
         // The cover keeps its animation: a thumbnail would reduce it to the first frame.
-        const cover = mainPath ? (mainIsAnimated ? downloadOf(mainPath, mainServer) : thumbnailOf(mainPath)) : undefined;
+        const cover = mainPath ? (mainKind === 'animation' ? downloadOf(mainPath, mainServer) : thumbnailOf(mainPath)) : undefined;
 
         // A post whose main file is media should expose that media as the enclosure, so a reader
         // can play it straight from the list; the cover labels itself otherwise.
-        const mainType = mainPath ? MEDIA_TYPE[mainExtension] : undefined;
+        const mainType = mimeTypeOf(mainPath);
         const enclosure = mainPath && mainType ? downloadOf(mainPath, mainServer) : cover;
-        const enclosureType = mainPath && mainType ? mainType : mainPath && mainIsAnimated ? 'image/gif' : cover ? 'image/webp' : undefined;
+        const enclosureType = mainType ?? (mainKind === 'animation' ? 'image/gif' : cover ? 'image/webp' : undefined);
 
         return {
             title: post?.title || 'Untitled Post',

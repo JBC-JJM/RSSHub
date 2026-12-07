@@ -1,14 +1,8 @@
 import type { DataItem } from '@/types';
+import { canDownscale, formatBytes, imageTag, mediaKindOf, mimeTypeOf, videoTag } from '@/utils/media';
 
 import { baseUrl, proxyImage, THUMBNAIL_EXT, THUMBNAIL_SIZE } from './const';
 import type { DanbooruPost } from './types';
-
-const ANIMATED_EXTENSIONS = new Set(['gif']);
-
-const MEDIA_TYPE: Record<string, string> = {
-    mp4: 'video/mp4',
-    webm: 'video/webm',
-};
 
 /** Short badge naming the kind of media, so a reader can tell entries apart at a glance. */
 const KIND: Record<string, string> = {
@@ -47,50 +41,37 @@ const thumbnailOf = (post: DanbooruPost): string | undefined => {
  * reader sends - with a Cloudflare challenge, so a hot-linked image renders as a broken frame and
  * the entry collapses to a bare link.
  */
-const inlineImage = (post: DanbooruPost, label: string): string => {
+const inlineImage = (post: DanbooruPost): string => {
     const still = thumbnailOf(post);
-    if (!still) {
-        return '';
-    }
-    const caption = label ? `<figcaption>${label}</figcaption>` : '';
-    return `<figure style="margin:0 0 .5em"><img src="${proxyImage(still)}" alt="" style="max-width:100%;height:auto;display:block">${caption}</figure>`;
+    return still ? imageTag(proxyImage(still)) : '';
 };
 
 /**
- * The body of an entry, mirroring the coserslove routes: pictures are shown, animations are shown
- * as their still, and a video gets a real player with the still as its poster.
+ * The body of an entry.
  *
- * A video is not proxied - Photon only handles images - so the player fetches the mp4 directly.
- * That request carries a browser user agent and may be challenged; the poster keeps a failure
- * from looking broken, and the link underneath always opens.
+ * Pictures and animations show their still - this site publishes no downscaled animation, so a
+ * still is the only thing an item can display - and a video gets a player with that still as its
+ * poster. A video is not proxied, because the image proxy only handles images; the CDN may
+ * challenge the player's own request, so the poster keeps a failure from looking broken and the
+ * link underneath always opens.
  */
 const renderMedia = (post: DanbooruPost, link: string): string => {
-    const extension = extensionOf(post);
-
     if (!post.file_url) {
         return `<p><a href="${link}">原帖</a>（该文件未公开提供，请到原页面查看）</p>`;
     }
 
-    const size = (post.file_size / 1024 / 1024).toFixed(1);
+    const kind = mediaKindOf(post.file_url);
     const still = thumbnailOf(post);
+    const poster = still && canDownscale(post.file_url) ? proxyImage(still) : undefined;
 
-    if (ANIMATED_EXTENSIONS.has(extension)) {
-        return `${inlineImage(post, '')}<p><a href="${post.file_url}">GIF 动图原文件</a>（${size} MB）</p>`;
-    }
-
-    if (Object.hasOwn(MEDIA_TYPE, extension)) {
+    if (kind === 'video') {
         // Mirrors the twitthub route exactly, including how the links are grouped: one <p> with
-        // the file link and the post link joined by a separator, then one metadata line. A reader
-        // that lays that feed out has no reason to treat this differently.
-        const poster = still ? ` poster="${proxyImage(still)}"` : '';
-        return (
-            `<video width="1280" height="720" controls="controls"${poster} src="${post.file_url}" style="max-width:100%;height:auto;display:block"></video>` +
-            `<p><a href="${post.file_url}">原视频</a> · <a href="${link}">查看原帖</a></p>` +
-            `<p>${size} MB</p>`
-        );
+        // the file link and the post link joined by a separator, then one metadata line.
+        return `${videoTag(post.file_url, poster)}<p><a href="${post.file_url}">原视频</a> · <a href="${link}">查看原帖</a></p><p>${formatBytes(post.file_size)}</p>`;
     }
 
-    return `${inlineImage(post, '')}<p><a href="${post.file_url}">原图</a>（${size} MB）</p>`;
+    const label = kind === 'animation' ? 'GIF 动图原文件' : '原图';
+    return `${inlineImage(post)}<p><a href="${post.file_url}">${label}</a>（${formatBytes(post.file_size)}）</p>`;
 };
 
 /** Tag lists are space separated; the first few are enough for a caption. */
@@ -127,8 +108,8 @@ const toDataItem = (post: DanbooruPost): DataItem => {
     // enclosure must point at the mp4 with a video type and a media:content element must
     // accompany it, or a reader files the entry as a picture and never offers a player. The
     // proxied still is only the poster.
-    const mediaType = Object.hasOwn(MEDIA_TYPE, extension) ? MEDIA_TYPE[extension] : undefined;
-    const isVideo = Boolean(mediaType) && Boolean(post.file_url);
+    const mediaType = mimeTypeOf(post.file_url);
+    const isVideo = mediaKindOf(post.file_url) === 'video' && Boolean(post.file_url);
 
     return {
         title,
